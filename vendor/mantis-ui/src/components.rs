@@ -1944,8 +1944,12 @@ impl RenderOnce for ResizablePanelGroup {
             .map(|d| (*d / total_default) * 100.0)
             .collect();
 
-        let split_state =
-            window.use_keyed_state(crate::key(&self.id, "splits"), cx, |_, _| initial_pcts);
+        let split_state = window.use_keyed_state(crate::key(&self.id, "splits"), cx, |_, _| {
+            initial_pcts.clone()
+        });
+        if split_state.read(cx).len() != panel_mins.len() {
+            split_state.update(cx, |s, _| *s = initial_pcts);
+        }
         let drag_state = window.use_keyed_state(crate::key(&self.id, "drag"), cx, |_, _| {
             Option::<usize>::None
         });
@@ -1973,6 +1977,12 @@ impl RenderOnce for ResizablePanelGroup {
             let mins = panel_mins.clone();
             d = d
                 .on_mouse_move(move |ev: &gpui::MouseMoveEvent, _, cx| {
+                    if ev.pressed_button != Some(gpui::MouseButton::Left) {
+                        if drag_move.read(cx).is_some() {
+                            drag_move.update(cx, |d, _| *d = None);
+                        }
+                        return;
+                    }
                     let Some(h_idx) = *drag_move.read(cx) else {
                         return;
                     };

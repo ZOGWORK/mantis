@@ -1358,7 +1358,7 @@ impl Render for Textarea {
             lines_col.into_any_element()
         };
         let mut el = div()
-            .id("textarea-scroll")
+            .id(("textarea-scroll", cx.entity_id()))
             .relative()
             .track_scroll(&self.scroll)
             .track_focus(&self.focus)
