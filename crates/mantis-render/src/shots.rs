@@ -59,11 +59,15 @@ pub fn shots(board: &Board, models: &ModelStore, views: &[String], opts: &ShotOp
     let (centre, radius) = opts.focus.unwrap_or_else(|| sphere_of(&scene));
     let (w, h) = opts.size;
     let aspect = w as f32 / h as f32;
-    let mut gpu = crate::gpu::GpuRenderer::new();
-    if let Some(g) = gpu.as_mut() {
-        g.set_scene(&scene);
-        g.set_overlay(&Scene::default());
-    }
+    #[cfg(target_os = "macos")]
+    let mut gpu = {
+        let mut gpu = crate::gpu::GpuRenderer::new();
+        if let Some(g) = gpu.as_mut() {
+            g.set_scene(&scene);
+            g.set_overlay(&Scene::default());
+        }
+        gpu
+    };
     // A mid-grey backdrop, so black parts and white parts both stand out from it.
     let ropts = RenderOptions { background: [98, 102, 110], ..Default::default() };
     let mut out = Vec::new();
@@ -71,10 +75,13 @@ pub fn shots(board: &Board, models: &ModelStore, views: &[String], opts: &ShotOp
         let Some(&(_, yaw, pitch, ortho)) = VIEWS.iter().find(|v| v.0 == name) else { continue };
         let fit = (radius.max(1.0) / HALF_FOV_TAN).max(radius.max(1.0) / (HALF_FOV_TAN * aspect));
         let cam = Camera { target: centre, yaw, pitch, dist: fit * if ortho { 1.02 } else { 0.98 }, ortho };
+        #[cfg(target_os = "macos")]
         let frame = match gpu.as_mut() {
             Some(g) => g.render(&cam, w, h, &ropts),
             None => render(&scene, &cam, w, h, &ropts),
         };
+        #[cfg(not(target_os = "macos"))]
+        let frame = render(&scene, &cam, w, h, &ropts);
         out.push(Shot { view: name.clone(), png: frame.png() });
     }
     out

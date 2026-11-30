@@ -13,6 +13,7 @@ pub mod geom;
 pub mod mech;
 pub mod model3d;
 pub mod parts;
+pub mod paths;
 pub mod place;
 pub mod route;
 pub mod sexpr;

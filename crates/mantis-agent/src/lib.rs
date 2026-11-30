@@ -157,8 +157,7 @@ impl ModelChoice {
 }
 
 pub fn config_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(std::path::PathBuf::from(home).join(".config/mantis/config.json"))
+    mantis_core::paths::config_dir().map(|d| d.join("config.json"))
 }
 
 /// A setting from the environment variable `env`, else from `key` in Mantis's config file.

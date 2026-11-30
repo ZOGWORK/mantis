@@ -31,17 +31,7 @@ const HARNESS_NOTE: &str = "\n\nYou are running inside Claude Code. The Mantis t
 /// the first one found on the search path or where its installers put it. An app started
 /// from the Finder has a short search path, so the usual places are tried by name.
 pub fn find_claude() -> Option<PathBuf> {
-    if let Some(path) = crate::config_value("MANTIS_CLAUDE", "claude_path") {
-        let path = PathBuf::from(path);
-        return runnable(&path).then_some(path);
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut places: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    if let Some(home) = &home {
-        places.extend([home.join(".local/bin"), home.join(".claude/local"), home.join(".npm-global/bin"), home.join(".bun/bin")]);
-    }
-    places.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    places.into_iter().map(|dir| dir.join("claude")).find(|p| runnable(p))
+    crate::models::find_program("claude", "MANTIS_CLAUDE", "claude_path")
 }
 
 /// Run an agent program in the person's own home, where its sign-in is, even when Mantis
@@ -49,7 +39,9 @@ pub fn find_claude() -> Option<PathBuf> {
 /// `MANTIS_CLAUDE_HOME`.
 pub(crate) fn agent_home(command: &mut Command) {
     if let Some(home) = std::env::var_os("MANTIS_AGENT_HOME").or_else(|| std::env::var_os("MANTIS_CLAUDE_HOME")) {
-        command.env("HOME", home);
+        command.env("HOME", &home);
+        #[cfg(windows)]
+        command.env("USERPROFILE", &home);
     }
 }
 
@@ -79,8 +71,7 @@ pub fn claude_code() -> Option<PathBuf> {
 /// The folder Claude Code runs in for Mantis: where its sessions are filed and where pages
 /// are left for it to read.
 pub(crate) fn workdir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("no home directory")?;
-    let dir = PathBuf::from(home).join("Library/Application Support/Mantis/agent");
+    let dir = mantis_core::paths::app_data_dir().join("agent");
     std::fs::create_dir_all(dir.join("pages"))?;
     Ok(dir)
 }

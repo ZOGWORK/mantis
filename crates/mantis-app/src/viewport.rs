@@ -13,6 +13,7 @@ use mantis_agent::Snapshot;
 use mantis_core::Board;
 use mantis_core::geom::to_mm;
 use mantis_fab::models::ModelStore;
+#[cfg(target_os = "macos")]
 use mantis_render::gpu::GpuRenderer;
 use mantis_render::replay::Replay;
 use mantis_render::{Camera, CaseView, Frame, Pick, RenderOptions, Scene, SceneOptions, ViewMode, build_object, build_scene, build_wires, build_wires_except, render, wire_tube};
@@ -104,8 +105,12 @@ impl Wanted {
 
 /// The render thread: draws each frame asked for and sends it back.
 fn draw_frames(wanted: Arc<Wanted>, models: Arc<Mutex<ModelStore>>, fetched: Arc<AtomicBool>, metal: Arc<AtomicBool>, done: UnboundedSender<Rendered>) {
+    #[cfg(target_os = "macos")]
     let mut gpu = GpuRenderer::new();
+    #[cfg(target_os = "macos")]
     metal.store(gpu.is_some(), Ordering::SeqCst);
+    #[cfg(not(target_os = "macos"))]
+    metal.store(false, Ordering::SeqCst);
     // The scene is rebuilt and uploaded only when the board or the view of it changes; loose
     // wires are kept apart from it so dragging one redoes only those.
     let mut scene: Option<(u64, SceneOptions, usize, Scene)> = None;
@@ -134,6 +139,7 @@ fn draw_frames(wanted: Arc<Wanted>, models: Arc<Mutex<ModelStore>>, fetched: Arc
             Content::Play { replay, report, run, seconds, table } => {
                 let moment = report.runs[*run].at(*seconds);
                 let now = replay.frame(report, *run, &moment, *table);
+                #[cfg(target_os = "macos")]
                 if let Some(gpu) = gpu.as_mut() {
                     gpu.set_scene(&now);
                     gpu.set_overlay(&Scene::default());
@@ -145,6 +151,7 @@ fn draw_frames(wanted: Arc<Wanted>, models: Arc<Mutex<ModelStore>>, fetched: Arc
             content => {
                 if scene.as_ref().is_none_or(|(v, o, n, _)| *v != version || *o != job.scene || *n != store.len()) {
                     let built = build_scene(&job.board, &job.scene, &store);
+                    #[cfg(target_os = "macos")]
                     if let Some(gpu) = gpu.as_mut() {
                         gpu.set_scene(&built);
                     }
@@ -156,6 +163,7 @@ fn draw_frames(wanted: Arc<Wanted>, models: Arc<Mutex<ModelStore>>, fetched: Arc
                     let mut overlay = Scene::default();
                     overlay.tris.extend(others.tris.iter().copied());
                     wire_tube(&mut overlay, points, *radius, *color, *wire);
+                    #[cfg(target_os = "macos")]
                     if let Some(gpu) = gpu.as_mut() {
                         gpu.set_overlay(&overlay);
                     }
@@ -166,6 +174,7 @@ fn draw_frames(wanted: Arc<Wanted>, models: Arc<Mutex<ModelStore>>, fetched: Arc
                     if dragging != Pick::None {
                         loose.tris.extend(build_object(&job.board, &job.scene, &store, dragging).tris);
                     }
+                    #[cfg(target_os = "macos")]
                     if let Some(gpu) = gpu.as_mut() {
                         gpu.set_overlay(&loose);
                     }
@@ -174,6 +183,7 @@ fn draw_frames(wanted: Arc<Wanted>, models: Arc<Mutex<ModelStore>>, fetched: Arc
             }
         }
         drop(store);
+        #[cfg(target_os = "macos")]
         let mut frame = match gpu.as_mut() {
             Some(gpu) => gpu.render(&camera, w, h, &job.render),
             None => {
@@ -184,6 +194,14 @@ fn draw_frames(wanted: Arc<Wanted>, models: Arc<Mutex<ModelStore>>, fetched: Arc
                 all.decals.extend(built.decals.iter().cloned());
                 render(&all, &camera, w, h, &job.render)
             }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut frame = {
+            let (built, loose) = (&scene.as_ref().unwrap().3, &wires.as_ref().unwrap().3);
+            let mut all = Scene::default();
+            all.tris.extend(built.tris.iter().chain(&loose.tris).copied());
+            all.decals.extend(built.decals.iter().cloned());
+            render(&all, &camera, w, h, &job.render)
         };
         // GPUI wants BGRA, which is what the GPU path already produces. Only the ids are
         // needed afterwards, so the pixels are handed over, not copied.

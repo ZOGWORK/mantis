@@ -205,7 +205,8 @@ for line in sys.stdin:
         else:
             print(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":m["params"]}), flush=True)
 "#;
-        let mut command = Command::new("python3");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let mut command = Command::new(python);
         command.args(["-c", script]);
         let rpc = Rpc::spawn(command).unwrap();
         assert_eq!(rpc.request("echo", json!({"a": 2})).unwrap(), json!({"a": 2}));

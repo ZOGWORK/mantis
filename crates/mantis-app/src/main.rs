@@ -77,7 +77,10 @@ fn main() {
     Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
         // Fonts, the kit's keys and its theme. The window sets light or dark once it knows its appearance.
         mantis_ui::init(cx, mantis_ui::Mode::Dark);
+        #[cfg(target_os = "macos")]
         cx.bind_keys([KeyBinding::new("cmd-z", Undo, Some("Workspace")), KeyBinding::new("cmd-q", Quit, None)]);
+        #[cfg(not(target_os = "macos"))]
+        cx.bind_keys([KeyBinding::new("ctrl-z", Undo, Some("Workspace")), KeyBinding::new("ctrl-q", Quit, None), KeyBinding::new("alt-f4", Quit, None)]);
         // These apply while the board view has the keyboard, not while typing in the chat.
         let stage = Some("Stage");
         cx.bind_keys([
