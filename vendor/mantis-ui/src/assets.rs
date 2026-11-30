@@ -121,6 +121,30 @@ const ICONS: &[(&str, &[u8])] = &[
             r#"<path d="M2 12h6" /><path d="M16 12h6" /><path d="M8 7l8 5l-8 5z" /><path d="M16 7v10" />"#
         ),
     ),
+    (
+        "icons/arrow-back-up.svg",
+        svg_icon!(r#"<path d="M9 14l-4 -4l4 -4" /><path d="M5 10h11a4 4 0 1 1 0 8h-1" />"#),
+    ),
+    (
+        "icons/download.svg",
+        svg_icon!(
+            r#"<path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" />"#
+        ),
+    ),
+    (
+        "icons/ruler-measure.svg",
+        svg_icon!(
+            r#"<path d="M19.875 12c.621 0 1.125 .512 1.125 1.143v5.714c0 .631 -.504 1.143 -1.125 1.143h-15.875a1 1 0 0 1 -1 -1v-5.857c0 -.631 .504 -1.143 1.125 -1.143h15.75z" /><path d="M9 12v2" /><path d="M6 12v3" /><path d="M12 12v3" /><path d="M18 12v3" /><path d="M15 12v2" /><path d="M3 3v4" /><path d="M3 5h18" /><path d="M21 3v4" />"#
+        ),
+    ),
+    (
+        "icons/chevron-left.svg",
+        svg_icon!(r#"<path d="M15 6l-6 6l6 6" />"#),
+    ),
+    (
+        "icons/chevron-up.svg",
+        svg_icon!(r#"<path d="M6 15l6 -6l6 6" />"#),
+    ),
 ];
 
 impl AssetSource for Assets {

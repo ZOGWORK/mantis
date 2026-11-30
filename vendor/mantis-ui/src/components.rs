@@ -1004,6 +1004,7 @@ pub struct Dialog {
     description: Option<SharedString>,
     body: Option<AnyElement>,
     footer: Vec<AnyElement>,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl Dialog {
@@ -1016,6 +1017,7 @@ impl Dialog {
             description: None,
             body: None,
             footer: Vec::new(),
+            on_close: None,
         }
     }
 
@@ -1024,7 +1026,8 @@ impl Dialog {
         self
     }
 
-    pub fn on_close(self, _f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
         self
     }
 
@@ -1092,6 +1095,9 @@ impl RenderOnce for Dialog {
         }
         if !self.footer.is_empty() {
             card = card.child(div().flex().justify_end().gap(px(8.)).children(self.footer));
+        }
+        if let Some(on_close) = self.on_close {
+            card = card.on_mouse_down_out(move |_, window, cx| on_close(window, cx));
         }
         div()
             .id(self.id)
@@ -1277,6 +1283,7 @@ impl RenderOnce for Slider {
         let bounds_state = window.use_keyed_state(crate::key(&self.id, "bounds"), cx, |_, _| {
             gpui::Bounds::<Pixels>::default()
         });
+        let drag_state = window.use_keyed_state(crate::key(&self.id, "drag"), cx, |_, _| false);
         let bounds_for_canvas = bounds_state.clone();
         let measure = gpui::canvas(
             move |bounds, _window, cx| {
@@ -1315,16 +1322,46 @@ impl RenderOnce for Slider {
             && let Some(cb) = self.on_change
         {
             let (min, max, step) = (self.min, self.max, self.step);
-            el = el.on_mouse_down(gpui::MouseButton::Left, move |ev, window, cx| {
+            let drag_down = drag_state.clone();
+            let drag_move = drag_state.clone();
+            let drag_up = drag_state;
+            let bounds_move = bounds_state.clone();
+            let cb_move = cb.clone();
+            let compute = move |x: Pixels, cx: &App| {
                 let b = *bounds_state.read(cx);
                 let w = f32::from(b.size.width).max(1.0);
-                let rel = ((f32::from(ev.position.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+                let rel = ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
                 let mut val = min + rel * (max - min);
                 if step > 0.0 {
-                    val = (val / step).round() * step;
+                    val = min + ((val - min) / step).round() * step;
                 }
-                cb(val.clamp(min, max), window, cx);
-            });
+                val.clamp(min, max)
+            };
+            let compute_move = move |x: Pixels, cx: &App| {
+                let b = *bounds_move.read(cx);
+                let w = f32::from(b.size.width).max(1.0);
+                let rel = ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+                let mut val = min + rel * (max - min);
+                if step > 0.0 {
+                    val = min + ((val - min) / step).round() * step;
+                }
+                val.clamp(min, max)
+            };
+            el = el
+                .on_mouse_down(gpui::MouseButton::Left, move |ev, window, cx| {
+                    drag_down.update(cx, |d, _| *d = true);
+                    let val = compute(ev.position.x, cx);
+                    cb(val, window, cx);
+                })
+                .on_mouse_move(move |ev, window, cx| {
+                    if *drag_move.read(cx) && ev.pressed_button == Some(gpui::MouseButton::Left) {
+                        let val = compute_move(ev.position.x, cx);
+                        cb_move(val, window, cx);
+                    }
+                })
+                .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                    drag_up.update(cx, |d, _| *d = false);
+                });
         }
         el
     }
@@ -1906,7 +1943,7 @@ impl RenderOnce for ResizablePanel {
         div()
             .flex()
             .flex_col()
-            .flex_1()
+            .h(gpui::relative((self.default_pct / 100.0).clamp(0.05, 0.95)))
             .min_w_0()
             .min_h_0()
             .children(self.children)
@@ -1996,6 +2033,8 @@ impl RenderOnce for MessageScrollerItem {
 pub struct MessageScroller {
     id: ElementId,
     handle: gpui::ScrollHandle,
+    gap_px: Option<Pixels>,
+    pad: Option<gpui::Edges<Pixels>>,
     items: Vec<MessageScrollerItem>,
 }
 
@@ -2004,6 +2043,8 @@ impl MessageScroller {
         Self {
             id: id.into(),
             handle: handle.scroll.clone(),
+            gap_px: None,
+            pad: None,
             items: Vec::new(),
         }
     }
@@ -2016,7 +2057,8 @@ impl MessageScroller {
         self
     }
 
-    pub fn gap(self, _px: Pixels) -> Self {
+    pub fn gap(mut self, px_gap: Pixels) -> Self {
+        self.gap_px = Some(px_gap);
         self
     }
 
@@ -2024,7 +2066,8 @@ impl MessageScroller {
         self
     }
 
-    pub fn padding(self, _edges: gpui::Edges<Pixels>) -> Self {
+    pub fn padding(mut self, edges: gpui::Edges<Pixels>) -> Self {
+        self.pad = Some(edges);
         self
     }
 
@@ -2036,7 +2079,7 @@ impl MessageScroller {
 
 impl RenderOnce for MessageScroller {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
+        let mut d = div()
             .id(self.id)
             .track_scroll(&self.handle)
             .flex()
@@ -2046,8 +2089,14 @@ impl RenderOnce for MessageScroller {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .overflow_x_hidden()
-            .children(self.items)
+            .overflow_x_hidden();
+        if let Some(gap) = self.gap_px {
+            d = d.gap(gap);
+        }
+        if let Some(p) = self.pad {
+            d = d.pt(p.top).pb(p.bottom).pl(p.left).pr(p.right);
+        }
+        d.children(self.items)
     }
 }
 
@@ -2293,7 +2342,8 @@ impl RenderOnce for DropdownMenu {
         let open_state = window.use_keyed_state(crate::key(&self.id, "open"), cx, |_, _| false);
         let is_open = *open_state.read(cx);
         let toggle = open_state.clone();
-        let close = open_state.clone();
+        let close_out = open_state.clone();
+        let close_pick = open_state;
         let mut root = div()
             .id(self.id)
             .relative()
@@ -2308,8 +2358,11 @@ impl RenderOnce for DropdownMenu {
                     gpui::anchored().snap_to_window().child(
                         div()
                             .mt(px(4.))
+                            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                close_pick.update(cx, |o, _| *o = false);
+                            })
                             .on_mouse_down_out(move |_, _, cx| {
-                                close.update(cx, |o, _| *o = false);
+                                close_out.update(cx, |o, _| *o = false);
                             })
                             .child(self.menu),
                     ),
@@ -2357,7 +2410,8 @@ impl RenderOnce for ContextMenu {
         });
         let pos = *pos_state.read(cx);
         let open_pos = pos_state.clone();
-        let close_pos = pos_state.clone();
+        let close_out = pos_state.clone();
+        let close_pick = pos_state;
         let mut d = div().id(self.id).flex().flex_col().on_mouse_down(
             gpui::MouseButton::Right,
             move |ev, _, cx| {
@@ -2373,8 +2427,11 @@ impl RenderOnce for ContextMenu {
                 gpui::deferred(
                     gpui::anchored().position(at).snap_to_window().child(
                         div()
+                            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                close_pick.update(cx, |p, _| *p = None);
+                            })
                             .on_mouse_down_out(move |_, _, cx| {
-                                close_pos.update(cx, |p, _| *p = None);
+                                close_out.update(cx, |p, _| *p = None);
                             })
                             .child(self.menu),
                     ),

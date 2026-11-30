@@ -1,6 +1,11 @@
 use gpui::{App, Global, Hsla, Styled, WindowAppearance, hsla};
 
+#[cfg(target_os = "macos")]
+pub const FONT_MONO: &str = "Menlo";
+#[cfg(target_os = "windows")]
 pub const FONT_MONO: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const FONT_MONO: &str = "monospace";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mode {

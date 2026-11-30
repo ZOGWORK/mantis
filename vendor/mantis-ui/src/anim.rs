@@ -2,7 +2,7 @@ use gpui::{ElementId, Window};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Ease(pub f32, pub f32, pub f32, pub f32);
@@ -15,7 +15,23 @@ impl Ease {
 
     pub fn at(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        if t <= 0.0 || t >= 1.0 {
+            return t;
+        }
+        let sample = |p1: f32, p2: f32, u: f32| -> f32 {
+            let inv = 1.0 - u;
+            3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+        };
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..14 {
+            let mid = 0.5 * (lo + hi);
+            if sample(self.0, self.2, mid) < t {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        sample(self.1, self.3, 0.5 * (lo + hi))
     }
 }
 
@@ -46,6 +62,7 @@ struct TweenState {
     to: f32,
     current: f32,
     started: Instant,
+    last_seen: Instant,
 }
 
 thread_local! {
@@ -56,6 +73,12 @@ fn id_hash(id: &ElementId) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut h);
     h.finish()
+}
+
+fn prune_stale(map: &mut HashMap<u64, TweenState>, now: Instant) {
+    if map.len() > 256 {
+        map.retain(|_, s| now.duration_since(s.last_seen) < Duration::from_secs(30));
+    }
 }
 
 pub fn tween(
@@ -72,18 +95,22 @@ pub fn tween(
     let now = Instant::now();
     let (val, done) = TWEENS.with(|map| {
         let mut map = map.borrow_mut();
+        prune_stale(&mut map, now);
         let entry = map.entry(k).or_insert(TweenState {
             from: target,
             to: target,
             current: target,
             started: now,
+            last_seen: now,
         });
+        entry.last_seen = now;
         if (entry.to - target).abs() > f32::EPSILON {
             *entry = TweenState {
                 from: entry.current,
                 to: target,
                 current: entry.current,
                 started: now,
+                last_seen: now,
             };
         }
         let elapsed_ms = now.duration_since(entry.started).as_secs_f32() * 1000.0;
@@ -114,12 +141,15 @@ pub fn tween_from(
     let now = Instant::now();
     let (val, done) = TWEENS.with(|map| {
         let mut map = map.borrow_mut();
+        prune_stale(&mut map, now);
         let entry = map.entry(k).or_insert(TweenState {
             from,
             to,
             current: from,
             started: now,
+            last_seen: now,
         });
+        entry.last_seen = now;
         let elapsed_ms = now.duration_since(entry.started).as_secs_f32() * 1000.0;
         let raw_t = (elapsed_ms / transition.duration_ms as f32).clamp(0.0, 1.0);
         let eased = transition.ease.at(raw_t);

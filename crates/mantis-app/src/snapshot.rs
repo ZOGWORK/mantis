@@ -23,7 +23,10 @@ mod imp {
     use super::Press;
     use anyhow::{Context, Result, bail};
     use core_graphics::geometry::{CGPoint, CGRect, CGSize};
-    use core_graphics::window::{create_image, kCGWindowImageBestResolution, kCGWindowImageBoundsIgnoreFraming, kCGWindowListOptionIncludingWindow};
+    use core_graphics::window::{
+        create_image, kCGWindowImageBestResolution, kCGWindowImageBoundsIgnoreFraming,
+        kCGWindowListOptionIncludingWindow,
+    };
     use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::{CStr, c_char, c_void};
@@ -38,17 +41,32 @@ mod imp {
 
     fn ns_view(window: &Window) -> Option<*mut c_void> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
+        let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+            return None;
+        };
         Some(h.ns_view.as_ptr())
     }
 
     pub fn draw_soon(window: &Window) {
         let Some(view) = ns_view(window) else { return };
         unsafe {
-            let layer_of: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let perform: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, *mut c_void, f64) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let layer_of: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let perform: unsafe extern "C" fn(
+                *mut c_void,
+                *const c_void,
+                *const c_void,
+                *mut c_void,
+                f64,
+            ) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let layer = layer_of(view, sel(c"layer"));
-            perform(view, sel(c"performSelector:withObject:afterDelay:"), sel(c"displayLayer:"), layer, 0.0);
+            perform(
+                view,
+                sel(c"performSelector:withObject:afterDelay:"),
+                sel(c"displayLayer:"),
+                layer,
+                0.0,
+            );
         }
     }
 
@@ -65,7 +83,19 @@ mod imp {
     }
 
     pub fn post_mouse(window: &Window, press: Press, x: f64, y: f64) {
-        type Make = unsafe extern "C" fn(*mut c_void, *const c_void, usize, NsPoint, usize, f64, isize, *mut c_void, isize, isize, f32) -> *mut c_void;
+        type Make = unsafe extern "C" fn(
+            *mut c_void,
+            *const c_void,
+            usize,
+            NsPoint,
+            usize,
+            f64,
+            isize,
+            *mut c_void,
+            isize,
+            isize,
+            f32,
+        ) -> *mut c_void;
         let Some(id) = window_id(window) else { return };
         let y = f64::from(f32::from(window.viewport_size().height)) - y;
         let (kind, right, pressure): (usize, bool, f32) = match press {
@@ -75,19 +105,42 @@ mod imp {
             Press::RightUp => (4, true, 0.0),
         };
         unsafe {
-            let (event_class, app_class, info_class) = (objc_getClass(c"NSEvent".as_ptr()), objc_getClass(c"NSApplication".as_ptr()), objc_getClass(c"NSProcessInfo".as_ptr()));
+            let (event_class, app_class, info_class) = (
+                objc_getClass(c"NSEvent".as_ptr()),
+                objc_getClass(c"NSApplication".as_ptr()),
+                objc_getClass(c"NSProcessInfo".as_ptr()),
+            );
             if event_class.is_null() || app_class.is_null() || info_class.is_null() {
                 return;
             }
             let make: Make = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let object: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let seconds: unsafe extern "C" fn(*mut c_void, *const c_void) -> f64 = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let wrap: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let post: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void, i8) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let object: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let seconds: unsafe extern "C" fn(*mut c_void, *const c_void) -> f64 =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let wrap: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let post: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void, i8) =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let app = object(app_class, sel(c"sharedApplication"));
-            let uptime = seconds(object(info_class, sel(c"processInfo")), sel(c"systemUptime"));
+            let uptime = seconds(
+                object(info_class, sel(c"processInfo")),
+                sel(c"systemUptime"),
+            );
             let selector = sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:");
-            let mut event = make(event_class, selector, kind, NsPoint { x, y }, 0, uptime, id as isize, std::ptr::null_mut(), 0, 1, pressure);
+            let mut event = make(
+                event_class,
+                selector,
+                kind,
+                NsPoint { x, y },
+                0,
+                uptime,
+                id as isize,
+                std::ptr::null_mut(),
+                0,
+                1,
+                pressure,
+            );
             if event.is_null() {
                 return;
             }
@@ -113,8 +166,10 @@ mod imp {
     pub fn window_id(window: &Window) -> Option<u32> {
         let view = ns_view(window)?;
         unsafe {
-            let get_window: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let get_number: unsafe extern "C" fn(*mut c_void, *const c_void) -> isize = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let get_window: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let get_number: unsafe extern "C" fn(*mut c_void, *const c_void) -> isize =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let ns_window = get_window(view, sel(c"window"));
             if ns_window.is_null() {
                 return None;
@@ -124,11 +179,23 @@ mod imp {
     }
 
     pub fn capture(window_id: u32, path: &Path) -> Result<()> {
-        let null = CGRect::new(&CGPoint::new(f64::INFINITY, f64::INFINITY), &CGSize::new(0.0, 0.0));
-        let image = create_image(null, kCGWindowListOptionIncludingWindow, window_id, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution).context("the window server returned no image")?;
+        let null = CGRect::new(
+            &CGPoint::new(f64::INFINITY, f64::INFINITY),
+            &CGSize::new(0.0, 0.0),
+        );
+        let image = create_image(
+            null,
+            kCGWindowListOptionIncludingWindow,
+            window_id,
+            kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution,
+        )
+        .context("the window server returned no image")?;
         let (w, h, stride) = (image.width(), image.height(), image.bytes_per_row());
         if image.bits_per_pixel() != 32 || w == 0 || h == 0 {
-            bail!("unexpected image format: {} bits, {w}x{h}", image.bits_per_pixel());
+            bail!(
+                "unexpected image format: {} bits, {w}x{h}",
+                image.bits_per_pixel()
+            );
         }
         let data = image.data();
         let bytes = data.bytes();
@@ -163,7 +230,9 @@ mod imp {
 
     fn hwnd_of(window: &Window) -> Option<HWND> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::Win32(h) = handle.as_raw() else { return None };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else {
+            return None;
+        };
         Some(h.hwnd.get() as HWND)
     }
 
@@ -198,7 +267,12 @@ mod imp {
 
     pub fn capture(window_id: u32, path: &Path) -> Result<()> {
         let hwnd = window_id as usize as HWND;
-        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
             bail!("GetClientRect failed");
         }
@@ -224,10 +298,24 @@ mod imp {
                 biClrUsed: 0,
                 biClrImportant: 0,
             },
-            bmiColors: [windows_sys::Win32::Graphics::Gdi::RGBQUAD { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbReserved: 0 }],
+            bmiColors: [windows_sys::Win32::Graphics::Gdi::RGBQUAD {
+                rgbBlue: 0,
+                rgbGreen: 0,
+                rgbRed: 0,
+                rgbReserved: 0,
+            }],
         };
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let hbm = unsafe { CreateDIBSection(hdc_mem, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
+        let hbm = unsafe {
+            CreateDIBSection(
+                hdc_mem,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
         if hbm.is_null() || bits.is_null() {
             unsafe {
                 DeleteDC(hdc_mem);

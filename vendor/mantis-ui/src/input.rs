@@ -1,7 +1,7 @@
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Window, div,
-    px,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 #[derive(Clone, Debug)]
@@ -12,6 +12,12 @@ pub struct Changed(pub String);
 
 fn read_paste(cx: &mut gpui::App) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+fn is_printable(ks: &gpui::Keystroke) -> bool {
+    !ks.modifiers.platform
+        && ((!ks.modifiers.control && !ks.modifiers.alt)
+            || (ks.modifiers.control && ks.modifiers.alt))
 }
 
 pub struct TextInput {
@@ -47,7 +53,6 @@ impl TextInput {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
-        cx.emit(Changed(self.value.clone()));
         cx.notify();
     }
 
@@ -61,8 +66,9 @@ impl TextInput {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        let paste =
-            (ks.modifiers.control || ks.modifiers.platform) && ks.key.eq_ignore_ascii_case("v");
+        let paste = (ks.modifiers.control || ks.modifiers.platform)
+            && !ks.modifiers.alt
+            && ks.key.eq_ignore_ascii_case("v");
         if paste {
             if let Some(pasted) = read_paste(cx) {
                 self.value.push_str(&pasted.replace(['\r', '\n'], ""));
@@ -82,9 +88,7 @@ impl TextInput {
             }
             return;
         }
-        if !ks.modifiers.control
-            && !ks.modifiers.platform
-            && !ks.modifiers.alt
+        if is_printable(ks)
             && let Some(ch) = &ks.key_char
         {
             self.value.push_str(ch);
@@ -185,7 +189,6 @@ impl Textarea {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
-        cx.emit(Changed(self.value.clone()));
         cx.notify();
     }
 
@@ -199,8 +202,9 @@ impl Textarea {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        let paste =
-            (ks.modifiers.control || ks.modifiers.platform) && ks.key.eq_ignore_ascii_case("v");
+        let paste = (ks.modifiers.control || ks.modifiers.platform)
+            && !ks.modifiers.alt
+            && ks.key.eq_ignore_ascii_case("v");
         if paste {
             if let Some(pasted) = read_paste(cx) {
                 self.value.push_str(&pasted.replace("\r\n", "\n"));
@@ -226,9 +230,7 @@ impl Textarea {
             }
             return;
         }
-        if !ks.modifiers.control
-            && !ks.modifiers.platform
-            && !ks.modifiers.alt
+        if is_printable(ks)
             && let Some(ch) = &ks.key_char
         {
             self.value.push_str(ch);
@@ -262,6 +264,7 @@ impl Render for Textarea {
             t.foreground
         };
         let mut el = div()
+            .id("textarea-scroll")
             .track_focus(&self.focus)
             .w_full()
             .min_h(self.min_height)
@@ -278,7 +281,7 @@ impl Render for Textarea {
             .on_key_down(cx.listener(Self::on_key_down))
             .child(display);
         if let Some(max_h) = self.max_height {
-            el = el.max_h(max_h);
+            el = el.max_h(max_h).overflow_y_scroll();
         }
         if !self.bare {
             el = el

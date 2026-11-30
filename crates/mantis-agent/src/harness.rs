@@ -34,6 +34,22 @@ pub fn find_claude() -> Option<PathBuf> {
     crate::models::find_program("claude", "MANTIS_CLAUDE", "claude_path")
 }
 
+/// Build a `Command` for an external agent binary, wrapping `.cmd`/`.bat` shims with
+/// `cmd /C` on Windows so npm-installed agents start cleanly.
+pub(crate) fn command_for(program: &Path) -> Command {
+    #[cfg(windows)]
+    {
+        if let Some(ext) = program.extension().and_then(|e| e.to_str())
+            && (ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+        {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", &program.to_string_lossy()]);
+            return cmd;
+        }
+    }
+    Command::new(program)
+}
+
 /// Run an agent program in the person's own home, where its sign-in is, even when Mantis
 /// itself runs with another (as a test build does): `MANTIS_AGENT_HOME`, or the older
 /// `MANTIS_CLAUDE_HOME`.
@@ -203,7 +219,7 @@ impl Harness {
         let mcp = json!({"mcpServers": {"mantis": {"type": "http", "url": server.url, "headers": {"Authorization": format!("Bearer {}", server.token)}}}});
         // Without an Exa key, searching is Claude Code's own.
         let (builtin, allowed) = if exa { ("Read", "mcp__mantis") } else { ("Read,WebSearch", "mcp__mantis WebSearch") };
-        let mut command = Command::new(&self.claude);
+        let mut command = command_for(&self.claude);
         command
             .current_dir(&dir)
             .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])

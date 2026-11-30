@@ -15,7 +15,6 @@ use crate::{AgentEvent, Emit, ModelChoice, Research, SYSTEM, Session, Steering, 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -40,7 +39,7 @@ impl Codex {
 
 /// An app-server, initialized.
 fn start(program: &Path) -> Result<Rpc> {
-    let mut command = Command::new(program);
+    let mut command = crate::harness::command_for(program);
     command
         .arg("app-server")
         .current_dir(crate::harness::workdir()?)
