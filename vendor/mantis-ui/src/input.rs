@@ -26,24 +26,48 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-fn utf16_range_to_byte_range(s: &str, range: Range<usize>) -> Range<usize> {
+fn utf16_offset_to_byte(s: &str, u16_target: usize) -> usize {
     let mut u16_pos = 0usize;
-    let mut start_b = s.len();
-    let mut end_b = s.len();
     for (b_idx, ch) in s.char_indices() {
-        if u16_pos >= range.start && start_b == s.len() {
-            start_b = b_idx;
+        if u16_pos >= u16_target {
+            return b_idx;
         }
         u16_pos += ch.len_utf16();
-        if u16_pos >= range.end && end_b == s.len() {
-            end_b = b_idx + ch.len_utf8();
-            break;
-        }
     }
-    if range.start == 0 {
-        start_b = 0;
+    s.len()
+}
+
+fn utf16_range_to_byte_range(s: &str, range: Range<usize>) -> Range<usize> {
+    let start = utf16_offset_to_byte(s, range.start);
+    if range.start >= range.end {
+        return start..start;
     }
-    start_b.min(end_b)..end_b.max(start_b)
+    let end = utf16_offset_to_byte(s, range.end);
+    start..end.max(start)
+}
+
+fn prev_char_boundary(s: &str, pos: usize) -> usize {
+    let pos = pos.min(s.len());
+    if pos == 0 {
+        return 0;
+    }
+    let mut p = pos - 1;
+    while p > 0 && !s.is_char_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
+fn next_char_boundary(s: &str, pos: usize) -> usize {
+    let pos = pos.min(s.len());
+    if pos >= s.len() {
+        return s.len();
+    }
+    let mut p = pos + 1;
+    while p < s.len() && !s.is_char_boundary(p) {
+        p += 1;
+    }
+    p
 }
 
 pub struct TextInput {
@@ -51,6 +75,7 @@ pub struct TextInput {
     pub value: String,
     pub bare: bool,
     pub password: bool,
+    cursor: usize,
     focus: FocusHandle,
 }
 
@@ -65,6 +90,7 @@ impl TextInput {
             value: String::new(),
             bare: false,
             password: false,
+            cursor: 0,
             focus: cx.focus_handle(),
         }
     }
@@ -79,6 +105,7 @@ impl TextInput {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
+        self.cursor = self.value.len();
         cx.notify();
     }
 
@@ -90,6 +117,12 @@ impl TextInput {
         self.set_value(String::new(), cx);
     }
 
+    fn insert_at_cursor(&mut self, text: &str) {
+        let pos = self.cursor.min(self.value.len());
+        self.value.insert_str(pos, text);
+        self.cursor = pos + text.len();
+    }
+
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let paste = (ks.modifiers.control || ks.modifiers.platform)
@@ -98,27 +131,62 @@ impl TextInput {
         if paste {
             if let Some(pasted) = read_paste(cx) {
                 let single_line = pasted.replace("\r\n", " ").replace(['\r', '\n'], " ");
-                self.value.push_str(&single_line);
+                self.insert_at_cursor(&single_line);
                 cx.emit(Changed(self.value.clone()));
                 cx.notify();
             }
             return;
         }
-        if ks.key == "enter" {
-            cx.emit(Submitted(self.value.clone()));
-            return;
-        }
-        if ks.key == "backspace" {
-            if self.value.pop().is_some() {
-                cx.emit(Changed(self.value.clone()));
-                cx.notify();
+        match ks.key.as_str() {
+            "enter" => {
+                cx.emit(Submitted(self.value.clone()));
+                return;
             }
-            return;
+            "left" => {
+                self.cursor = prev_char_boundary(&self.value, self.cursor);
+                cx.notify();
+                return;
+            }
+            "right" => {
+                self.cursor = next_char_boundary(&self.value, self.cursor);
+                cx.notify();
+                return;
+            }
+            "home" => {
+                self.cursor = 0;
+                cx.notify();
+                return;
+            }
+            "end" => {
+                self.cursor = self.value.len();
+                cx.notify();
+                return;
+            }
+            "backspace" => {
+                if self.cursor > 0 {
+                    let prev = prev_char_boundary(&self.value, self.cursor);
+                    self.value.drain(prev..self.cursor);
+                    self.cursor = prev;
+                    cx.emit(Changed(self.value.clone()));
+                    cx.notify();
+                }
+                return;
+            }
+            "delete" => {
+                if self.cursor < self.value.len() {
+                    let next = next_char_boundary(&self.value, self.cursor);
+                    self.value.drain(self.cursor..next);
+                    cx.emit(Changed(self.value.clone()));
+                    cx.notify();
+                }
+                return;
+            }
+            _ => {}
         }
         if is_printable(ks)
             && let Some(ch) = &ks.key_char
         {
-            self.value.push_str(ch);
+            self.insert_at_cursor(ch);
             cx.emit(Changed(self.value.clone()));
             cx.notify();
         }
@@ -133,6 +201,9 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.password {
+            return None;
+        }
         let br = utf16_range_to_byte_range(&self.value, range.clone());
         *adjusted_range = Some(range);
         Some(self.value[br].to_string())
@@ -144,9 +215,9 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let len = utf16_len(&self.value);
+        let pos = utf16_len(&self.value[..self.cursor.min(self.value.len())]);
         Some(UTF16Selection {
-            range: len..len,
+            range: pos..pos,
             reversed: false,
         })
     }
@@ -171,9 +242,11 @@ impl EntityInputHandler for TextInput {
         let clean = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
         if let Some(r) = range {
             let br = utf16_range_to_byte_range(&self.value, r);
+            let start = br.start;
             self.value.replace_range(br, &clean);
+            self.cursor = start + clean.len();
         } else {
-            self.value.push_str(&clean);
+            self.insert_at_cursor(&clean);
         }
         cx.emit(Changed(self.value.clone()));
         cx.notify();
@@ -206,7 +279,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(utf16_len(&self.value))
+        Some(utf16_len(&self.value[..self.cursor.min(self.value.len())]))
     }
 }
 
@@ -283,6 +356,7 @@ pub struct Textarea {
     pub submit_on_enter: bool,
     pub min_height: Pixels,
     pub max_height: Option<Pixels>,
+    cursor: usize,
     focus: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -300,6 +374,7 @@ impl Textarea {
             submit_on_enter: false,
             min_height: px(64.),
             max_height: None,
+            cursor: 0,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
@@ -315,6 +390,7 @@ impl Textarea {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
+        self.cursor = self.value.len();
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -327,6 +403,12 @@ impl Textarea {
         self.set_value(String::new(), cx);
     }
 
+    fn insert_at_cursor(&mut self, text: &str) {
+        let pos = self.cursor.min(self.value.len());
+        self.value.insert_str(pos, text);
+        self.cursor = pos + text.len();
+    }
+
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let paste = (ks.modifiers.control || ks.modifiers.platform)
@@ -334,36 +416,71 @@ impl Textarea {
             && ks.key.eq_ignore_ascii_case("v");
         if paste {
             if let Some(pasted) = read_paste(cx) {
-                self.value.push_str(&pasted.replace("\r\n", "\n"));
+                self.insert_at_cursor(&pasted.replace("\r\n", "\n"));
                 self.scroll.scroll_to_bottom();
                 cx.emit(Changed(self.value.clone()));
                 cx.notify();
             }
             return;
         }
-        if ks.key == "enter" {
-            if self.submit_on_enter && !ks.modifiers.shift {
-                cx.emit(Submitted(self.value.clone()));
+        match ks.key.as_str() {
+            "enter" => {
+                if self.submit_on_enter && !ks.modifiers.shift {
+                    cx.emit(Submitted(self.value.clone()));
+                    return;
+                }
+                self.insert_at_cursor("\n");
+                self.scroll.scroll_to_bottom();
+                cx.emit(Changed(self.value.clone()));
+                cx.notify();
                 return;
             }
-            self.value.push('\n');
-            self.scroll.scroll_to_bottom();
-            cx.emit(Changed(self.value.clone()));
-            cx.notify();
-            return;
-        }
-        if ks.key == "backspace" {
-            if self.value.pop().is_some() {
-                self.scroll.scroll_to_bottom();
-                cx.emit(Changed(self.value.clone()));
+            "left" => {
+                self.cursor = prev_char_boundary(&self.value, self.cursor);
                 cx.notify();
+                return;
             }
-            return;
+            "right" => {
+                self.cursor = next_char_boundary(&self.value, self.cursor);
+                cx.notify();
+                return;
+            }
+            "home" => {
+                self.cursor = 0;
+                cx.notify();
+                return;
+            }
+            "end" => {
+                self.cursor = self.value.len();
+                cx.notify();
+                return;
+            }
+            "backspace" => {
+                if self.cursor > 0 {
+                    let prev = prev_char_boundary(&self.value, self.cursor);
+                    self.value.drain(prev..self.cursor);
+                    self.cursor = prev;
+                    self.scroll.scroll_to_bottom();
+                    cx.emit(Changed(self.value.clone()));
+                    cx.notify();
+                }
+                return;
+            }
+            "delete" => {
+                if self.cursor < self.value.len() {
+                    let next = next_char_boundary(&self.value, self.cursor);
+                    self.value.drain(self.cursor..next);
+                    cx.emit(Changed(self.value.clone()));
+                    cx.notify();
+                }
+                return;
+            }
+            _ => {}
         }
         if is_printable(ks)
             && let Some(ch) = &ks.key_char
         {
-            self.value.push_str(ch);
+            self.insert_at_cursor(ch);
             self.scroll.scroll_to_bottom();
             cx.emit(Changed(self.value.clone()));
             cx.notify();
@@ -390,9 +507,9 @@ impl EntityInputHandler for Textarea {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let len = utf16_len(&self.value);
+        let pos = utf16_len(&self.value[..self.cursor.min(self.value.len())]);
         Some(UTF16Selection {
-            range: len..len,
+            range: pos..pos,
             reversed: false,
         })
     }
@@ -417,9 +534,11 @@ impl EntityInputHandler for Textarea {
         let clean = text.replace("\r\n", "\n");
         if let Some(r) = range {
             let br = utf16_range_to_byte_range(&self.value, r);
+            let start = br.start;
             self.value.replace_range(br, &clean);
+            self.cursor = start + clean.len();
         } else {
-            self.value.push_str(&clean);
+            self.insert_at_cursor(&clean);
         }
         self.scroll.scroll_to_bottom();
         cx.emit(Changed(self.value.clone()));
@@ -453,7 +572,7 @@ impl EntityInputHandler for Textarea {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(utf16_len(&self.value))
+        Some(utf16_len(&self.value[..self.cursor.min(self.value.len())]))
     }
 }
 

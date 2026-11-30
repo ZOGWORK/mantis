@@ -1854,7 +1854,13 @@ pub struct ResizablePanelGroup {
     id: ElementId,
     vertical_layout: bool,
     full: bool,
-    children: Vec<AnyElement>,
+    items: Vec<ResizableItem>,
+}
+
+enum ResizableItem {
+    Panel(ResizablePanel),
+    Handle(ResizableHandle),
+    Other(AnyElement),
 }
 
 impl ResizablePanelGroup {
@@ -1863,7 +1869,7 @@ impl ResizablePanelGroup {
             id: id.into(),
             vertical_layout: false,
             full: false,
-            children: Vec::new(),
+            items: Vec::new(),
         }
     }
 
@@ -1872,7 +1878,7 @@ impl ResizablePanelGroup {
             id: id.into(),
             vertical_layout: true,
             full: false,
-            children: Vec::new(),
+            items: Vec::new(),
         }
     }
 
@@ -1882,31 +1888,176 @@ impl ResizablePanelGroup {
     }
 
     pub fn panel(mut self, panel: ResizablePanel) -> Self {
-        self.children.push(panel.into_any_element());
+        self.items.push(ResizableItem::Panel(panel));
         self
     }
 
     pub fn handle(mut self, handle: ResizableHandle) -> Self {
-        self.children.push(handle.into_any_element());
+        self.items.push(ResizableItem::Handle(handle));
         self
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.children.push(child.into_any_element());
+        self.items
+            .push(ResizableItem::Other(child.into_any_element()));
         self
     }
 }
 
 impl RenderOnce for ResizablePanelGroup {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut d = div().id(self.id).flex();
-        if self.vertical_layout {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = crate::Theme::of(cx);
+        let vertical = self.vertical_layout;
+
+        let mut panel_indices = Vec::new();
+        for (idx, item) in self.items.iter().enumerate() {
+            if matches!(item, ResizableItem::Panel(_)) {
+                panel_indices.push(idx);
+            }
+        }
+
+        let two_panels = panel_indices.len() == 2;
+        let (default_pct, min_a, max_a) = if two_panels {
+            let p0 = match &self.items[panel_indices[0]] {
+                ResizableItem::Panel(p) => p,
+                _ => unreachable!(),
+            };
+            let p1 = match &self.items[panel_indices[1]] {
+                ResizableItem::Panel(p) => p,
+                _ => unreachable!(),
+            };
+            let min_a = p0.min_pct.clamp(5.0, 90.0);
+            let max_a = (100.0 - p1.min_pct).clamp(min_a, 95.0);
+            (p0.default_pct.clamp(min_a, max_a), min_a, max_a)
+        } else {
+            (50.0, 5.0, 95.0)
+        };
+
+        let split_state =
+            window.use_keyed_state(crate::key(&self.id, "split"), cx, |_, _| default_pct);
+        let drag_state = window.use_keyed_state(crate::key(&self.id, "drag"), cx, |_, _| false);
+        let bounds_state = window.use_keyed_state(crate::key(&self.id, "bounds"), cx, |_, _| {
+            std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()))
+        });
+
+        let pct_a = (*split_state.read(cx)).clamp(min_a, max_a);
+        let bounds_for_canvas = bounds_state.read(cx).clone();
+        let bounds_for_move = bounds_state.read(cx).clone();
+
+        let mut d = div().id(self.id.clone()).relative().flex();
+        if vertical {
             d = d.flex_col();
         }
         if self.full {
             d = d.size_full();
         }
-        d.children(self.children)
+
+        if two_panels {
+            let drag_move = drag_state.clone();
+            let split_move = split_state.clone();
+            let drag_up = drag_state.clone();
+            let drag_up_out = drag_state.clone();
+            d = d
+                .on_mouse_move(move |ev: &gpui::MouseMoveEvent, _, cx| {
+                    if !*drag_move.read(cx) {
+                        return;
+                    }
+                    let bounds = bounds_for_move.get();
+                    let next = if vertical {
+                        let total = f32::from(bounds.size.height);
+                        if total <= 1.0 {
+                            return;
+                        }
+                        (f32::from(ev.position.y - bounds.origin.y) / total) * 100.0
+                    } else {
+                        let total = f32::from(bounds.size.width);
+                        if total <= 1.0 {
+                            return;
+                        }
+                        (f32::from(ev.position.x - bounds.origin.x) / total) * 100.0
+                    };
+                    split_move.update(cx, |p, _| *p = next.clamp(min_a, max_a));
+                })
+                .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                    drag_up.update(cx, |d, _| *d = false);
+                })
+                .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| {
+                    drag_up_out.update(cx, |d, _| *d = false);
+                })
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| bounds_for_canvas.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+        }
+
+        let mut panel_pos = 0usize;
+        let mut handle_pos = 0usize;
+        for item in self.items {
+            match item {
+                ResizableItem::Panel(panel) => {
+                    let mut p = div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .min_h_0()
+                        .children(panel.children);
+                    if two_panels {
+                        if panel_pos == 0 {
+                            let frac = pct_a / 100.0;
+                            p = if vertical {
+                                p.h(gpui::relative(frac))
+                            } else {
+                                p.w(gpui::relative(frac))
+                            };
+                        } else {
+                            p = p.flex_1();
+                        }
+                    } else {
+                        let frac = (panel.default_pct / 100.0).clamp(0.05, 0.95);
+                        p = if vertical {
+                            p.h(gpui::relative(frac))
+                        } else {
+                            p.w(gpui::relative(frac))
+                        };
+                    }
+                    panel_pos += 1;
+                    d = d.child(p);
+                }
+                ResizableItem::Handle(_handle) => {
+                    let hid = crate::key(&self.id, &format!("h{handle_pos}"));
+                    handle_pos += 1;
+                    let drag_down = drag_state.clone();
+                    let mut h = div()
+                        .id(hid)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                            drag_down.update(cx, |d, _| *d = true);
+                        });
+                    h = if vertical {
+                        h.h(px(5.))
+                            .w_full()
+                            .cursor_ns_resize()
+                            .child(div().h(px(1.)).w_full().bg(t.border))
+                    } else {
+                        h.w(px(5.))
+                            .h_full()
+                            .cursor_ew_resize()
+                            .child(div().w(px(1.)).h_full().bg(t.border))
+                    };
+                    d = d.child(h);
+                }
+                ResizableItem::Other(el) => {
+                    d = d.child(el);
+                }
+            }
+        }
+        d
     }
 }
 
@@ -1914,6 +2065,7 @@ impl RenderOnce for ResizablePanelGroup {
 pub struct ResizablePanel {
     children: Vec<AnyElement>,
     default_pct: f32,
+    min_pct: f32,
 }
 
 impl ResizablePanel {
@@ -1921,6 +2073,7 @@ impl ResizablePanel {
         Self {
             children: Vec::new(),
             default_pct: 50.0,
+            min_pct: 5.0,
         }
     }
 
@@ -1929,7 +2082,8 @@ impl ResizablePanel {
         self
     }
 
-    pub fn min_size(self, _pct: f32) -> Self {
+    pub fn min_size(mut self, pct: f32) -> Self {
+        self.min_pct = pct;
         self
     }
 
@@ -2245,6 +2399,16 @@ pub struct MenuContent {
     items: Vec<AnyElement>,
 }
 
+#[derive(IntoElement)]
+struct MenuSeparator;
+
+impl RenderOnce for MenuSeparator {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = crate::Theme::of(cx);
+        div().h(px(1.)).w_full().my(px(4.)).bg(t.border)
+    }
+}
+
 impl MenuContent {
     pub fn new() -> Self {
         Self {
@@ -2296,8 +2460,7 @@ impl MenuContent {
     }
 
     pub fn separator(mut self) -> Self {
-        self.items
-            .push(div().h(px(1.)).my(px(4.)).into_any_element());
+        self.items.push(MenuSeparator.into_any_element());
         self
     }
 }
@@ -2360,28 +2523,37 @@ impl RenderOnce for DropdownMenu {
         let toggle = open_state.clone();
         let close_out = open_state.clone();
         let close_pick = open_state;
-        let mut root = div()
-            .id(self.id)
-            .relative()
-            .flex()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                toggle.update(cx, |o, _| *o = !*o);
-            })
-            .children(self.trigger);
+        let anchor_corner = match self._align {
+            MenuAlign::End => gpui::Corner::TopRight,
+            MenuAlign::Start => gpui::Corner::TopLeft,
+        };
+        let mut root = div().id(self.id).relative().flex().child(
+            div()
+                .flex()
+                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    toggle.update(cx, |o, _| *o = !*o);
+                })
+                .children(self.trigger),
+        );
         if is_open {
             root = root.child(
                 gpui::deferred(
-                    gpui::anchored().snap_to_window().child(
-                        div()
-                            .mt(px(4.))
-                            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                                close_pick.update(cx, |o, _| *o = false);
-                            })
-                            .on_mouse_down_out(move |_, _, cx| {
-                                close_out.update(cx, |o, _| *o = false);
-                            })
-                            .child(self.menu),
-                    ),
+                    gpui::anchored()
+                        .anchor(anchor_corner)
+                        .snap_to_window()
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    close_pick.update(cx, |o, _| *o = false);
+                                })
+                                .on_mouse_down_out(move |_, _, cx| {
+                                    close_out.update(cx, |o, _| *o = false);
+                                })
+                                .child(self.menu),
+                        ),
                 )
                 .with_priority(10),
             );
@@ -2522,9 +2694,24 @@ impl Popover {
 }
 
 impl RenderOnce for Popover {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let mut d = div().id(self.id).relative().flex().children(self.trigger);
+        let trigger_bounds =
+            window.use_keyed_state(crate::key(&self.id, "trigger_bounds"), cx, |_, _| {
+                std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()))
+            });
+        let bounds_for_canvas = trigger_bounds.read(cx).clone();
+        let bounds_for_close = trigger_bounds.read(cx).clone();
+        let mut d = div().id(self.id).relative().flex().child(
+            div().relative().flex().children(self.trigger).child(
+                gpui::canvas(
+                    move |bounds, _, _| bounds_for_canvas.set(bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            ),
+        );
         if self.open
             && let Some(body) = self.content
         {
@@ -2539,7 +2726,11 @@ impl RenderOnce for Popover {
                 panel = panel.w(w);
             }
             if let Some(on_close) = self.on_close {
-                panel = panel.on_mouse_down_out(move |_, window, cx| on_close(window, cx));
+                panel = panel.on_mouse_down_out(move |ev, window, cx| {
+                    if !bounds_for_close.get().contains(&ev.position) {
+                        on_close(window, cx);
+                    }
+                });
             }
             let anchor_corner = match (self._side, self._align) {
                 (OverlaySide::Top, OverlayAlign::End) => gpui::Corner::BottomRight,
