@@ -2220,6 +2220,7 @@ pub struct MessageScroller {
     handle: gpui::ScrollHandle,
     auto: bool,
     edge_threshold: Pixels,
+    fade_edges: bool,
     gap_px: Option<Pixels>,
     pad: Option<gpui::Edges<Pixels>>,
     items: Vec<MessageScrollerItem>,
@@ -2232,6 +2233,7 @@ impl MessageScroller {
             handle: handle.scroll.clone(),
             auto: false,
             edge_threshold: px(64.),
+            fade_edges: false,
             gap_px: None,
             pad: None,
             items: Vec::new(),
@@ -2253,7 +2255,8 @@ impl MessageScroller {
         self
     }
 
-    pub fn fade(self, _fade: bool) -> Self {
+    pub fn fade(mut self, fade: bool) -> Self {
+        self.fade_edges = fade;
         self
     }
 
@@ -2269,7 +2272,7 @@ impl MessageScroller {
 }
 
 impl RenderOnce for MessageScroller {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.auto {
             let max_y = f32::from(self.handle.max_offset().height);
             let cur_y = -f32::from(self.handle.offset().y);
@@ -2278,6 +2281,8 @@ impl RenderOnce for MessageScroller {
                 self.handle.scroll_to_bottom();
             }
         }
+        let fade_edges = self.fade_edges;
+        let bg = crate::Theme::of(cx).background;
         let mut d = div()
             .id(self.id)
             .track_scroll(&self.handle)
@@ -2295,7 +2300,38 @@ impl RenderOnce for MessageScroller {
         if let Some(p) = self.pad {
             d = d.pt(p.top).pb(p.bottom).pl(p.left).pr(p.right);
         }
-        d.children(self.items)
+        d = d.children(self.items);
+        if !fade_edges {
+            return d.into_any_element();
+        }
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .w_full()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(d)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(12.))
+                    .bg(crate::alpha(bg, 0.7)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(12.))
+                    .bg(crate::alpha(bg, 0.7)),
+            )
+            .into_any_element()
     }
 }
 
@@ -2668,6 +2704,9 @@ impl RenderOnce for ContextMenu {
                 gpui::deferred(
                     gpui::anchored().position(at).snap_to_window().child(
                         div()
+                            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();
                                 close_pick.update(cx, |p, _| *p = None);
@@ -2777,14 +2816,18 @@ impl RenderOnce for Popover {
         if self.open
             && let Some(body) = self.content
         {
-            let mut panel = div()
-                .mt(px(4.))
-                .p(px(16.))
-                .rounded(px(10.))
-                .bg(t.popover)
-                .border_1()
-                .border_color(t.border)
-                .child(body);
+            let mut panel = match self._side {
+                OverlaySide::Top => div().mb(px(4.)),
+                OverlaySide::Bottom => div().mt(px(4.)),
+                OverlaySide::Left => div().mr(px(4.)),
+                OverlaySide::Right => div().ml(px(4.)),
+            }
+            .p(px(16.))
+            .rounded(px(10.))
+            .bg(t.popover)
+            .border_1()
+            .border_color(t.border)
+            .child(body);
             if let Some(w) = self.width {
                 panel = panel.w(w);
             }

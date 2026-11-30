@@ -83,6 +83,48 @@ fn next_char_boundary(s: &str, pos: usize) -> usize {
     p
 }
 
+fn prev_word_boundary(s: &str, pos: usize) -> usize {
+    let mut p = pos.min(s.len());
+    while p > 0 {
+        let prev = prev_char_boundary(s, p);
+        let ch = s[prev..p].chars().next().unwrap_or(' ');
+        if !ch.is_whitespace() {
+            break;
+        }
+        p = prev;
+    }
+    while p > 0 {
+        let prev = prev_char_boundary(s, p);
+        let ch = s[prev..p].chars().next().unwrap_or(' ');
+        if ch.is_whitespace() || ch.is_ascii_punctuation() {
+            break;
+        }
+        p = prev;
+    }
+    p
+}
+
+fn next_word_boundary(s: &str, pos: usize) -> usize {
+    let mut p = pos.min(s.len());
+    while p < s.len() {
+        let next = next_char_boundary(s, p);
+        let ch = s[p..next].chars().next().unwrap_or(' ');
+        if ch.is_whitespace() || ch.is_ascii_punctuation() {
+            break;
+        }
+        p = next;
+    }
+    while p < s.len() {
+        let next = next_char_boundary(s, p);
+        let ch = s[p..next].chars().next().unwrap_or(' ');
+        if !ch.is_whitespace() {
+            break;
+        }
+        p = next;
+    }
+    p
+}
+
 fn advance_chars_in_slice(slice: &str, char_count: usize) -> usize {
     slice
         .char_indices()
@@ -98,6 +140,8 @@ struct EditState {
     metrics: Rc<RefCell<(Pixels, Pixels, Font)>>,
     dragging: bool,
     single_line: bool,
+    undo_stack: Vec<(String, usize, usize)>,
+    redo_stack: Vec<(String, usize, usize)>,
 }
 
 impl EditState {
@@ -110,6 +154,8 @@ impl EditState {
             metrics: Rc::new(RefCell::new((px(13.), px(18.), font(".SystemUIFont")))),
             dragging: false,
             single_line,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -117,6 +163,43 @@ impl EditState {
         self.cursor = value.len();
         self.anchor = self.cursor;
         self.marked = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    fn push_undo(&mut self, value: &str) {
+        if self.undo_stack.len() >= 200 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack
+            .push((value.to_string(), self.anchor, self.cursor));
+        self.redo_stack.clear();
+    }
+
+    fn undo(&mut self, value: &mut String) -> bool {
+        let Some((prev, a, c)) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack
+            .push((value.clone(), self.anchor, self.cursor));
+        *value = prev;
+        self.anchor = a.min(value.len());
+        self.cursor = c.min(value.len());
+        self.marked = None;
+        true
+    }
+
+    fn redo(&mut self, value: &mut String) -> bool {
+        let Some((next, a, c)) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack
+            .push((value.clone(), self.anchor, self.cursor));
+        *value = next;
+        self.anchor = a.min(value.len());
+        self.cursor = c.min(value.len());
+        self.marked = None;
+        true
     }
 
     fn selection_range(&self, len: usize) -> Range<usize> {
@@ -144,6 +227,7 @@ impl EditState {
     }
 
     fn replace_selection(&mut self, value: &mut String, text: &str) {
+        self.push_undo(value);
         let r = self.selection_range(value.len());
         let start = r.start;
         value.replace_range(r, text);
@@ -152,13 +236,18 @@ impl EditState {
         self.marked = None;
     }
 
-    fn backspace(&mut self, value: &mut String) -> bool {
+    fn backspace(&mut self, value: &mut String, word: bool) -> bool {
         if self.has_selection(value.len()) {
             self.replace_selection(value, "");
             return true;
         }
         if self.cursor > 0 {
-            let prev = prev_char_boundary(value, self.cursor);
+            self.push_undo(value);
+            let prev = if word {
+                prev_word_boundary(value, self.cursor)
+            } else {
+                prev_char_boundary(value, self.cursor)
+            };
             value.drain(prev..self.cursor);
             self.cursor = prev;
             self.anchor = prev;
@@ -168,13 +257,18 @@ impl EditState {
         false
     }
 
-    fn delete(&mut self, value: &mut String) -> bool {
+    fn delete(&mut self, value: &mut String, word: bool) -> bool {
         if self.has_selection(value.len()) {
             self.replace_selection(value, "");
             return true;
         }
         if self.cursor < value.len() {
-            let next = next_char_boundary(value, self.cursor);
+            self.push_undo(value);
+            let next = if word {
+                next_word_boundary(value, self.cursor)
+            } else {
+                next_char_boundary(value, self.cursor)
+            };
             value.drain(self.cursor..next);
             self.anchor = self.cursor;
             self.marked = None;
@@ -282,23 +376,48 @@ impl EditState {
     fn bounds_for_range(
         &self,
         value: &str,
+        password: bool,
         range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
         pad_x: f32,
         pad_y: f32,
+        window: &Window,
     ) -> Bounds<Pixels> {
         let byte_pos = utf16_offset_to_byte(value, range_utf16.start).min(value.len());
-        let (font_size, line_h_px, _) = self.metrics.borrow().clone();
+        let (font_size, line_h_px, text_font) = self.metrics.borrow().clone();
         let line_h = f32::from(line_h_px).max(18.0);
-        let char_w = f32::from(font_size) * 0.56;
-        let (line_idx, col_chars) = if self.single_line {
-            (0usize, value[..byte_pos].chars().count())
+        let (line_idx, line_start) = if self.single_line {
+            (0usize, 0usize)
         } else {
             let line_idx = value[..byte_pos].bytes().filter(|&b| b == b'\n').count();
             let line_start = value[..byte_pos].rfind('\n').map_or(0, |i| i + 1);
-            (line_idx, value[line_start..byte_pos].chars().count())
+            (line_idx, line_start)
         };
-        let x = element_bounds.origin.x + px(pad_x + col_chars as f32 * char_w);
+        let prefix = &value[line_start..byte_pos];
+        let x_off = if prefix.is_empty() {
+            0.0
+        } else {
+            let shaped_str: String = if password {
+                "*".repeat(prefix.chars().count())
+            } else {
+                prefix.to_string()
+            };
+            let run = TextRun {
+                len: shaped_str.len(),
+                font: text_font,
+                color: black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(shaped_str.into(), font_size, &[run], None)
+                    .width,
+            )
+        };
+        let x = element_bounds.origin.x + px(pad_x + x_off);
         let y = element_bounds.origin.y + px(pad_y + line_idx as f32 * line_h);
         Bounds::new(Point::new(x, y), gpui::Size::new(px(2.0), px(line_h)))
     }
@@ -319,6 +438,7 @@ impl EditState {
     }
 
     fn commit_text(&mut self, value: &mut String, range: Option<Range<usize>>, text: &str) {
+        self.push_undo(value);
         let clean = if self.single_line {
             text.replace("\r\n", " ").replace(['\r', '\n'], " ")
         } else {
@@ -403,6 +523,25 @@ fn handle_common_key(
             }
             return CommonKeyResult::Moved;
         }
+        if ks.key.eq_ignore_ascii_case("z") {
+            let changed = if ks.modifiers.shift {
+                buf.redo(value)
+            } else {
+                buf.undo(value)
+            };
+            return if changed {
+                CommonKeyResult::Edited
+            } else {
+                CommonKeyResult::Moved
+            };
+        }
+        if ks.key.eq_ignore_ascii_case("y") {
+            return if buf.redo(value) {
+                CommonKeyResult::Edited
+            } else {
+                CommonKeyResult::Moved
+            };
+        }
         if ks.key.eq_ignore_ascii_case("v") {
             if let Some(pasted) = read_paste(cx) {
                 let clean = if buf.single_line {
@@ -418,10 +557,14 @@ fn handle_common_key(
     }
 
     let shift = ks.modifiers.shift;
+    let word = (ks.modifiers.control || ks.modifiers.alt) && !ks.modifiers.platform;
+    let doc = ks.modifiers.control || ks.modifiers.platform;
     match ks.key.as_str() {
         "left" => {
-            let next = if !shift && buf.has_selection(value.len()) {
+            let next = if !shift && !word && buf.has_selection(value.len()) {
                 buf.selection_range(value.len()).start
+            } else if word {
+                prev_word_boundary(value, buf.cursor)
             } else {
                 prev_char_boundary(value, buf.cursor)
             };
@@ -429,8 +572,10 @@ fn handle_common_key(
             CommonKeyResult::Moved
         }
         "right" => {
-            let next = if !shift && buf.has_selection(value.len()) {
+            let next = if !shift && !word && buf.has_selection(value.len()) {
                 buf.selection_range(value.len()).end
+            } else if word {
+                next_word_boundary(value, buf.cursor)
             } else {
                 next_char_boundary(value, buf.cursor)
             };
@@ -438,7 +583,7 @@ fn handle_common_key(
             CommonKeyResult::Moved
         }
         "home" => {
-            let target = if buf.single_line {
+            let target = if buf.single_line || doc {
                 0
             } else {
                 let cur = buf.cursor.min(value.len());
@@ -448,7 +593,7 @@ fn handle_common_key(
             CommonKeyResult::Moved
         }
         "end" => {
-            let target = if buf.single_line {
+            let target = if buf.single_line || doc {
                 value.len()
             } else {
                 let cur = buf.cursor.min(value.len());
@@ -466,14 +611,14 @@ fn handle_common_key(
             CommonKeyResult::Moved
         }
         "backspace" => {
-            if buf.backspace(value) {
+            if buf.backspace(value, word) {
                 CommonKeyResult::Edited
             } else {
                 CommonKeyResult::Moved
             }
         }
         "delete" => {
-            if buf.delete(value) {
+            if buf.delete(value, word) {
                 CommonKeyResult::Edited
             } else {
                 CommonKeyResult::Moved
@@ -708,14 +853,19 @@ impl EntityInputHandler for TextInput {
         &mut self,
         range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let pad_x = if self.bare { 0.0 } else { 10.0 };
-        Some(
-            self.buf
-                .bounds_for_range(&self.value, range_utf16, element_bounds, pad_x, 0.0),
-        )
+        Some(self.buf.bounds_for_range(
+            &self.value,
+            self.password,
+            range_utf16,
+            element_bounds,
+            pad_x,
+            0.0,
+            window,
+        ))
     }
 
     fn character_index_for_point(
@@ -1016,14 +1166,19 @@ impl EntityInputHandler for Textarea {
         &mut self,
         range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let (pad_x, pad_y) = if self.bare { (0.0, 0.0) } else { (10.0, 8.0) };
-        Some(
-            self.buf
-                .bounds_for_range(&self.value, range_utf16, element_bounds, pad_x, pad_y),
-        )
+        Some(self.buf.bounds_for_range(
+            &self.value,
+            false,
+            range_utf16,
+            element_bounds,
+            pad_x,
+            pad_y,
+            window,
+        ))
     }
 
     fn character_index_for_point(

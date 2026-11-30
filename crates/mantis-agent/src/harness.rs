@@ -58,53 +58,68 @@ pub(crate) fn command_for(program: &Path) -> Command {
 fn npm_node_command(shim: &Path) -> Option<Command> {
     let dir = shim.parent()?;
     let text = std::fs::read_to_string(shim).ok()?;
-    for raw in text.split(['"', '\'', ' ', '\t', '\r', '\n', ';']) {
-        let mut tok = raw.trim();
-        for prefix in [
-            "%~dp0%",
-            "%~dp0",
-            "%dp0%",
-            "$basedir/",
-            "$basedir\\",
-            "./",
-            ".\\",
-        ] {
-            if let Some(rest) = tok.strip_prefix(prefix) {
-                tok = rest;
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty()
+            || lower.starts_with("@rem")
+            || lower.starts_with("rem ")
+            || lower.starts_with("::")
+            || lower.starts_with('#')
+            || lower == "endlocal"
+            || lower.starts_with("exit ")
+            || lower.starts_with("goto ")
+        {
+            continue;
+        }
+        for raw in trimmed.split(['"', '\'', ' ', '\t', ';']) {
+            let mut tok = raw.trim();
+            for prefix in [
+                "%~dp0%",
+                "%~dp0",
+                "%dp0%",
+                "$basedir/",
+                "$basedir\\",
+                "./",
+                ".\\",
+            ] {
+                if let Some(rest) = tok.strip_prefix(prefix) {
+                    tok = rest;
+                }
             }
-        }
-        let tok = tok.trim_start_matches(['/', '\\']);
-        if tok.is_empty() {
-            continue;
-        }
-        let candidate = dir.join(tok.replace('/', "\\"));
-        let ext = candidate
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "exe" | "js" | "mjs" | "cjs") || !candidate.is_file() {
-            continue;
-        }
-        if ext == "exe" {
-            if candidate
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("node.exe"))
-            {
+            let tok = tok.trim_start_matches(['/', '\\']);
+            if tok.is_empty() {
                 continue;
             }
-            return Some(Command::new(candidate));
+            let candidate = dir.join(tok.replace('/', "\\"));
+            let ext = candidate
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "exe" | "js" | "mjs" | "cjs") || !candidate.is_file() {
+                continue;
+            }
+            if ext == "exe" {
+                if candidate
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("node.exe"))
+                {
+                    continue;
+                }
+                return Some(Command::new(candidate));
+            }
+            let node = dir.join("node.exe");
+            let exe = if node.is_file() {
+                node
+            } else {
+                PathBuf::from("node.exe")
+            };
+            let mut cmd = Command::new(exe);
+            cmd.arg(candidate);
+            return Some(cmd);
         }
-        let node = dir.join("node.exe");
-        let exe = if node.is_file() {
-            node
-        } else {
-            PathBuf::from("node.exe")
-        };
-        let mut cmd = Command::new(exe);
-        cmd.arg(candidate);
-        return Some(cmd);
     }
     None
 }
@@ -153,6 +168,14 @@ pub fn claude_code() -> Option<PathBuf> {
 /// The folder Claude Code runs in for Mantis: where its sessions are filed and where pages
 /// are left for it to read.
 pub(crate) fn workdir() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let has_base = mantis_core::paths::user_home().is_some()
+        || std::env::var_os("LOCALAPPDATA").is_some_and(|v| !v.is_empty());
+    #[cfg(not(windows))]
+    let has_base = mantis_core::paths::user_home().is_some();
+    if !has_base {
+        anyhow::bail!("no home directory");
+    }
     let dir = mantis_core::paths::app_data_dir().join("agent");
     std::fs::create_dir_all(dir.join("pages"))?;
     Ok(dir)
