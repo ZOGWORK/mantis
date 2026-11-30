@@ -1022,7 +1022,7 @@ pub struct Dialog {
     width_px: Pixels,
     title: Option<SharedString>,
     description: Option<SharedString>,
-    body: Option<AnyElement>,
+    children: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -1035,7 +1035,7 @@ impl Dialog {
             width_px: px(460.),
             title: None,
             description: None,
-            body: None,
+            children: Vec::new(),
             footer: Vec::new(),
             on_close: None,
         }
@@ -1062,12 +1062,12 @@ impl Dialog {
     }
 
     pub fn body(mut self, body: impl IntoElement) -> Self {
-        self.body = Some(body.into_any_element());
+        self.children.push(body.into_any_element());
         self
     }
 
     pub fn child(mut self, body: impl IntoElement) -> Self {
-        self.body = Some(body.into_any_element());
+        self.children.push(body.into_any_element());
         self
     }
 
@@ -1110,8 +1110,8 @@ impl RenderOnce for Dialog {
                     .child(desc),
             );
         }
-        if let Some(body) = self.body {
-            card = card.child(body);
+        if !self.children.is_empty() {
+            card = card.children(self.children);
         }
         if !self.footer.is_empty() {
             card = card.child(div().flex().justify_end().gap(px(8.)).children(self.footer));
@@ -1340,6 +1340,23 @@ impl RenderOnce for Slider {
                             .w(gpui::relative(frac))
                             .rounded(px(2.))
                             .bg(t.primary),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .child(div().w(gpui::relative(frac)))
+                    .child(
+                        div()
+                            .ml(px(-6.))
+                            .size(px(12.))
+                            .rounded(px(6.))
+                            .bg(t.primary_foreground)
+                            .border_2()
+                            .border_color(t.primary),
                     ),
             );
         if !self.disabled

@@ -171,11 +171,11 @@ pub(crate) fn workdir() -> Result<PathBuf> {
     #[cfg(windows)]
     let has_base = mantis_core::paths::user_home().is_some()
         || std::env::var_os("LOCALAPPDATA").is_some_and(|v| !v.is_empty());
-    #[cfg(target_os = "linux")]
+    #[cfg(target_os = "macos")]
+    let has_base = mantis_core::paths::user_home().is_some();
+    #[cfg(not(any(windows, target_os = "macos")))]
     let has_base = mantis_core::paths::user_home().is_some()
         || std::env::var_os("XDG_DATA_HOME").is_some_and(|v| !v.is_empty());
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let has_base = mantis_core::paths::user_home().is_some();
     if !has_base {
         anyhow::bail!("no home directory");
     }
