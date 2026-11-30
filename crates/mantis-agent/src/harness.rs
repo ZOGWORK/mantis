@@ -42,8 +42,12 @@ pub(crate) fn command_for(program: &Path) -> Command {
     {
         if let Some(ext) = program.extension().and_then(|e| e.to_str())
             && (ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
-            && let Some(cmd) = npm_node_command(program)
         {
+            if let Some(cmd) = npm_node_command(program) {
+                return cmd;
+            }
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/D", "/C", &program.to_string_lossy()]);
             return cmd;
         }
     }
@@ -83,6 +87,13 @@ fn npm_node_command(shim: &Path) -> Option<Command> {
             continue;
         }
         if ext == "exe" {
+            if candidate
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("node.exe"))
+            {
+                continue;
+            }
             return Some(Command::new(candidate));
         }
         let node = dir.join("node.exe");

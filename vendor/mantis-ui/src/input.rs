@@ -279,6 +279,30 @@ impl EditState {
         line_start + shape_col(&value[line_start..line_end])
     }
 
+    fn bounds_for_range(
+        &self,
+        value: &str,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        pad_x: f32,
+        pad_y: f32,
+    ) -> Bounds<Pixels> {
+        let byte_pos = utf16_offset_to_byte(value, range_utf16.start).min(value.len());
+        let (font_size, line_h_px, _) = self.metrics.borrow().clone();
+        let line_h = f32::from(line_h_px).max(18.0);
+        let char_w = f32::from(font_size) * 0.56;
+        let (line_idx, col_chars) = if self.single_line {
+            (0usize, value[..byte_pos].chars().count())
+        } else {
+            let line_idx = value[..byte_pos].bytes().filter(|&b| b == b'\n').count();
+            let line_start = value[..byte_pos].rfind('\n').map_or(0, |i| i + 1);
+            (line_idx, value[line_start..byte_pos].chars().count())
+        };
+        let x = element_bounds.origin.x + px(pad_x + col_chars as f32 * char_w);
+        let y = element_bounds.origin.y + px(pad_y + line_idx as f32 * line_h);
+        Bounds::new(Point::new(x, y), gpui::Size::new(px(2.0), px(line_h)))
+    }
+
     fn selected_text_range(&self, value: &str) -> UTF16Selection {
         let len = value.len();
         let r = self.selection_range(len);
@@ -682,12 +706,16 @@ impl EntityInputHandler for TextInput {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(element_bounds)
+        let pad_x = if self.bare { 0.0 } else { 10.0 };
+        Some(
+            self.buf
+                .bounds_for_range(&self.value, range_utf16, element_bounds, pad_x, 0.0),
+        )
     }
 
     fn character_index_for_point(
@@ -986,12 +1014,16 @@ impl EntityInputHandler for Textarea {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(element_bounds)
+        let (pad_x, pad_y) = if self.bare { (0.0, 0.0) } else { (10.0, 8.0) };
+        Some(
+            self.buf
+                .bounds_for_range(&self.value, range_utf16, element_bounds, pad_x, pad_y),
+        )
     }
 
     fn character_index_for_point(

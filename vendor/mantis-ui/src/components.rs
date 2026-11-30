@@ -1298,8 +1298,12 @@ impl Slider {
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let span = (self.max - self.min).max(0.0001);
-        let frac = ((self.value - self.min) / span).clamp(0.0, 1.0);
+        let raw_span = self.max - self.min;
+        let frac = if raw_span.abs() < 0.0001 {
+            0.0
+        } else {
+            ((self.value - self.min) / raw_span).clamp(0.0, 1.0)
+        };
         let bounds_state = window.use_keyed_state(crate::key(&self.id, "bounds"), cx, |_, _| {
             gpui::Bounds::<Pixels>::default()
         });
@@ -1921,38 +1925,30 @@ impl RenderOnce for ResizablePanelGroup {
         let t = crate::Theme::of(cx);
         let vertical = self.vertical_layout;
 
-        let mut panel_indices = Vec::new();
-        for (idx, item) in self.items.iter().enumerate() {
-            if matches!(item, ResizableItem::Panel(_)) {
-                panel_indices.push(idx);
+        let mut panel_mins = Vec::new();
+        let mut panel_defaults = Vec::new();
+        for item in &self.items {
+            if let ResizableItem::Panel(p) = item {
+                panel_mins.push(p.min_pct.clamp(5.0, 90.0));
+                panel_defaults.push(p.default_pct.max(5.0));
             }
         }
-
-        let two_panels = panel_indices.len() == 2;
-        let (default_pct, min_a, max_a) = if two_panels {
-            let p0 = match &self.items[panel_indices[0]] {
-                ResizableItem::Panel(p) => p,
-                _ => unreachable!(),
-            };
-            let p1 = match &self.items[panel_indices[1]] {
-                ResizableItem::Panel(p) => p,
-                _ => unreachable!(),
-            };
-            let min_a = p0.min_pct.clamp(5.0, 90.0);
-            let max_a = (100.0 - p1.min_pct).clamp(min_a, 95.0);
-            (p0.default_pct.clamp(min_a, max_a), min_a, max_a)
-        } else {
-            (50.0, 5.0, 95.0)
-        };
+        let total_default: f32 = panel_defaults.iter().sum::<f32>().max(1.0);
+        let initial_pcts: Vec<f32> = panel_defaults
+            .iter()
+            .map(|d| (*d / total_default) * 100.0)
+            .collect();
 
         let split_state =
-            window.use_keyed_state(crate::key(&self.id, "split"), cx, |_, _| default_pct);
-        let drag_state = window.use_keyed_state(crate::key(&self.id, "drag"), cx, |_, _| false);
+            window.use_keyed_state(crate::key(&self.id, "splits"), cx, |_, _| initial_pcts);
+        let drag_state = window.use_keyed_state(crate::key(&self.id, "drag"), cx, |_, _| {
+            Option::<usize>::None
+        });
         let bounds_state = window.use_keyed_state(crate::key(&self.id, "bounds"), cx, |_, _| {
             std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()))
         });
 
-        let pct_a = (*split_state.read(cx)).clamp(min_a, max_a);
+        let pcts = split_state.read(cx).clone();
         let bounds_for_canvas = bounds_state.read(cx).clone();
         let bounds_for_move = bounds_state.read(cx).clone();
 
@@ -1964,18 +1960,19 @@ impl RenderOnce for ResizablePanelGroup {
             d = d.size_full();
         }
 
-        if two_panels {
+        if panel_mins.len() >= 2 {
             let drag_move = drag_state.clone();
             let split_move = split_state.clone();
             let drag_up = drag_state.clone();
             let drag_up_out = drag_state.clone();
+            let mins = panel_mins.clone();
             d = d
                 .on_mouse_move(move |ev: &gpui::MouseMoveEvent, _, cx| {
-                    if !*drag_move.read(cx) {
+                    let Some(h_idx) = *drag_move.read(cx) else {
                         return;
-                    }
+                    };
                     let bounds = bounds_for_move.get();
-                    let next = if vertical {
+                    let pos_pct = if vertical {
                         let total = f32::from(bounds.size.height);
                         if total <= 1.0 {
                             return;
@@ -1988,13 +1985,24 @@ impl RenderOnce for ResizablePanelGroup {
                         }
                         (f32::from(ev.position.x - bounds.origin.x) / total) * 100.0
                     };
-                    split_move.update(cx, |p, _| *p = next.clamp(min_a, max_a));
+                    split_move.update(cx, |sizes, _| {
+                        if h_idx + 1 >= sizes.len() {
+                            return;
+                        }
+                        let prefix: f32 = sizes[..h_idx].iter().sum();
+                        let pair_sum = sizes[h_idx] + sizes[h_idx + 1];
+                        let min_a = mins[h_idx];
+                        let max_a = (pair_sum - mins[h_idx + 1]).max(min_a);
+                        let new_a = (pos_pct - prefix).clamp(min_a, max_a);
+                        sizes[h_idx] = new_a;
+                        sizes[h_idx + 1] = pair_sum - new_a;
+                    });
                 })
                 .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                    drag_up.update(cx, |d, _| *d = false);
+                    drag_up.update(cx, |d, _| *d = None);
                 })
                 .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| {
-                    drag_up_out.update(cx, |d, _| *d = false);
+                    drag_up_out.update(cx, |d, _| *d = None);
                 })
                 .child(
                     gpui::canvas(
@@ -2006,6 +2014,7 @@ impl RenderOnce for ResizablePanelGroup {
                 );
         }
 
+        let panel_count = panel_mins.len();
         let mut panel_pos = 0usize;
         let mut handle_pos = 0usize;
         for item in self.items {
@@ -2017,17 +2026,16 @@ impl RenderOnce for ResizablePanelGroup {
                         .min_w_0()
                         .min_h_0()
                         .children(panel.children);
-                    if two_panels {
-                        if panel_pos == 0 {
-                            let frac = pct_a / 100.0;
-                            p = if vertical {
-                                p.h(gpui::relative(frac))
-                            } else {
-                                p.w(gpui::relative(frac))
-                            };
+                    if panel_count >= 2 && panel_pos + 1 < panel_count {
+                        let frac = (pcts.get(panel_pos).copied().unwrap_or(50.0) / 100.0)
+                            .clamp(0.05, 0.95);
+                        p = if vertical {
+                            p.h(gpui::relative(frac))
                         } else {
-                            p = p.flex_1();
-                        }
+                            p.w(gpui::relative(frac))
+                        };
+                    } else if panel_count >= 2 {
+                        p = p.flex_1();
                     } else {
                         let frac = (panel.default_pct / 100.0).clamp(0.05, 0.95);
                         p = if vertical {
@@ -2040,6 +2048,7 @@ impl RenderOnce for ResizablePanelGroup {
                     d = d.child(p);
                 }
                 ResizableItem::Handle(_handle) => {
+                    let h_idx = handle_pos;
                     let hid = crate::key(&self.id, &format!("h{handle_pos}"));
                     handle_pos += 1;
                     let drag_down = drag_state.clone();
@@ -2049,7 +2058,7 @@ impl RenderOnce for ResizablePanelGroup {
                         .items_center()
                         .justify_center()
                         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                            drag_down.update(cx, |d, _| *d = true);
+                            drag_down.update(cx, |d, _| *d = Some(h_idx));
                         });
                     h = if vertical {
                         h.h(px(5.))
