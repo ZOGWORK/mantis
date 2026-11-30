@@ -1,10 +1,12 @@
 use gpui::{
-    Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    UTF16Selection, Window, canvas, div, px,
+    AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, div, px,
 };
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub struct Submitted(pub String);
@@ -14,6 +16,10 @@ pub struct Changed(pub String);
 
 fn read_paste(cx: &mut gpui::App) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+fn write_copy(cx: &mut gpui::App, text: String) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
 fn is_printable(ks: &gpui::Keystroke) -> bool {
@@ -46,6 +52,12 @@ fn utf16_range_to_byte_range(s: &str, range: Range<usize>) -> Range<usize> {
     start..end.max(start)
 }
 
+fn byte_range_to_utf16_range(s: &str, range: Range<usize>) -> Range<usize> {
+    let start = utf16_len(&s[..range.start.min(s.len())]);
+    let end = utf16_len(&s[..range.end.min(s.len())]);
+    start..end.max(start)
+}
+
 fn prev_char_boundary(s: &str, pos: usize) -> usize {
     let pos = pos.min(s.len());
     if pos == 0 {
@@ -70,12 +82,436 @@ fn next_char_boundary(s: &str, pos: usize) -> usize {
     p
 }
 
+fn advance_chars_in_slice(slice: &str, char_count: usize) -> usize {
+    slice
+        .char_indices()
+        .nth(char_count)
+        .map_or(slice.len(), |(idx, _)| idx)
+}
+
+struct EditState {
+    cursor: usize,
+    anchor: usize,
+    marked: Option<Range<usize>>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    single_line: bool,
+}
+
+impl EditState {
+    fn new(single_line: bool) -> Self {
+        Self {
+            cursor: 0,
+            anchor: 0,
+            marked: None,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            single_line,
+        }
+    }
+
+    fn reset_to_end(&mut self, value: &str) {
+        self.cursor = value.len();
+        self.anchor = self.cursor;
+        self.marked = None;
+    }
+
+    fn selection_range(&self, len: usize) -> Range<usize> {
+        let a = self.anchor.min(len);
+        let c = self.cursor.min(len);
+        a.min(c)..a.max(c)
+    }
+
+    fn has_selection(&self, len: usize) -> bool {
+        self.anchor.min(len) != self.cursor.min(len)
+    }
+
+    fn move_to(&mut self, pos: usize, len: usize, extend: bool) {
+        self.cursor = pos.min(len);
+        if !extend {
+            self.anchor = self.cursor;
+        }
+        self.marked = None;
+    }
+
+    fn select_all(&mut self, len: usize) {
+        self.anchor = 0;
+        self.cursor = len;
+        self.marked = None;
+    }
+
+    fn replace_selection(&mut self, value: &mut String, text: &str) {
+        let r = self.selection_range(value.len());
+        let start = r.start;
+        value.replace_range(r, text);
+        self.cursor = start + text.len();
+        self.anchor = self.cursor;
+        self.marked = None;
+    }
+
+    fn backspace(&mut self, value: &mut String) -> bool {
+        if self.has_selection(value.len()) {
+            self.replace_selection(value, "");
+            return true;
+        }
+        if self.cursor > 0 {
+            let prev = prev_char_boundary(value, self.cursor);
+            value.drain(prev..self.cursor);
+            self.cursor = prev;
+            self.anchor = prev;
+            self.marked = None;
+            return true;
+        }
+        false
+    }
+
+    fn delete(&mut self, value: &mut String) -> bool {
+        if self.has_selection(value.len()) {
+            self.replace_selection(value, "");
+            return true;
+        }
+        if self.cursor < value.len() {
+            let next = next_char_boundary(value, self.cursor);
+            value.drain(self.cursor..next);
+            self.anchor = self.cursor;
+            self.marked = None;
+            return true;
+        }
+        false
+    }
+
+    fn move_vertical(&mut self, value: &str, down: bool, extend: bool) {
+        let cur = self.cursor.min(value.len());
+        let line_start = value[..cur].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = value[cur..].find('\n').map_or(value.len(), |i| cur + i);
+        let col_chars = value[line_start..cur].chars().count();
+        if !down {
+            if line_start == 0 {
+                self.move_to(0, value.len(), extend);
+                return;
+            }
+            let prev_end = line_start - 1;
+            let prev_start = value[..prev_end].rfind('\n').map_or(0, |i| i + 1);
+            let offset = advance_chars_in_slice(&value[prev_start..prev_end], col_chars);
+            self.move_to(prev_start + offset, value.len(), extend);
+        } else {
+            if line_end >= value.len() {
+                self.move_to(value.len(), value.len(), extend);
+                return;
+            }
+            let next_start = line_end + 1;
+            let next_end = value[next_start..]
+                .find('\n')
+                .map_or(value.len(), |i| next_start + i);
+            let offset = advance_chars_in_slice(&value[next_start..next_end], col_chars);
+            self.move_to(next_start + offset, value.len(), extend);
+        }
+    }
+
+    fn byte_index_for_point(
+        &self,
+        value: &str,
+        point: Point<Pixels>,
+        pad_x: f32,
+        pad_y: f32,
+    ) -> usize {
+        let b = self.bounds.get();
+        let char_w = 7.4_f32;
+        let line_h = 19.0_f32;
+        let rel_x = (f32::from(point.x - b.origin.x) - pad_x).max(0.0);
+        let col = (rel_x / char_w).round() as usize;
+        if self.single_line {
+            return advance_chars_in_slice(value, col);
+        }
+        let rel_y = (f32::from(point.y - b.origin.y) - pad_y).max(0.0);
+        let target_line = (rel_y / line_h).floor() as usize;
+        let mut line_start = 0usize;
+        let mut line_idx = 0usize;
+        for (i, ch) in value.char_indices() {
+            if line_idx == target_line {
+                let line_end = value[line_start..]
+                    .find('\n')
+                    .map_or(value.len(), |n| line_start + n);
+                return line_start + advance_chars_in_slice(&value[line_start..line_end], col);
+            }
+            if ch == '\n' {
+                line_idx += 1;
+                line_start = i + 1;
+            }
+        }
+        let line_end = value[line_start..]
+            .find('\n')
+            .map_or(value.len(), |n| line_start + n);
+        line_start + advance_chars_in_slice(&value[line_start..line_end], col)
+    }
+
+    fn selected_text_range(&self, value: &str) -> UTF16Selection {
+        let len = value.len();
+        let r = self.selection_range(len);
+        UTF16Selection {
+            range: byte_range_to_utf16_range(value, r),
+            reversed: self.cursor.min(len) < self.anchor.min(len),
+        }
+    }
+
+    fn marked_text_range(&self, value: &str) -> Option<Range<usize>> {
+        self.marked
+            .as_ref()
+            .map(|r| byte_range_to_utf16_range(value, r.clone()))
+    }
+
+    fn commit_text(&mut self, value: &mut String, range: Option<Range<usize>>, text: &str) {
+        let clean = if self.single_line {
+            text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+        } else {
+            text.replace("\r\n", "\n")
+        };
+        let br = range
+            .map(|r| utf16_range_to_byte_range(value, r))
+            .or_else(|| self.marked.take())
+            .unwrap_or_else(|| self.selection_range(value.len()));
+        self.marked = None;
+        let start = br.start;
+        value.replace_range(br, &clean);
+        self.cursor = start + clean.len();
+        self.anchor = self.cursor;
+    }
+
+    fn mark_text(
+        &mut self,
+        value: &mut String,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+    ) {
+        let clean = if self.single_line {
+            new_text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+        } else {
+            new_text.replace("\r\n", "\n")
+        };
+        let br = range
+            .map(|r| utf16_range_to_byte_range(value, r))
+            .or_else(|| self.marked.take())
+            .unwrap_or_else(|| self.selection_range(value.len()));
+        let start = br.start;
+        value.replace_range(br, &clean);
+        self.marked = if clean.is_empty() {
+            None
+        } else {
+            Some(start..start + clean.len())
+        };
+        if let Some(sr) = new_selected_range {
+            self.anchor = start + utf16_offset_to_byte(&clean, sr.start);
+            self.cursor = start + utf16_offset_to_byte(&clean, sr.end);
+        } else {
+            self.cursor = start + clean.len();
+            self.anchor = self.cursor;
+        }
+    }
+}
+
+enum CommonKeyResult {
+    NotHandled,
+    Moved,
+    Edited,
+}
+
+fn handle_common_key(
+    buf: &mut EditState,
+    value: &mut String,
+    password: bool,
+    ks: &gpui::Keystroke,
+    cx: &mut gpui::App,
+) -> CommonKeyResult {
+    let mod_cmd = (ks.modifiers.control || ks.modifiers.platform) && !ks.modifiers.alt;
+    if mod_cmd {
+        if ks.key.eq_ignore_ascii_case("a") {
+            buf.select_all(value.len());
+            return CommonKeyResult::Moved;
+        }
+        if ks.key.eq_ignore_ascii_case("c") {
+            if !password && buf.has_selection(value.len()) {
+                let r = buf.selection_range(value.len());
+                write_copy(cx, value[r].to_string());
+            }
+            return CommonKeyResult::Moved;
+        }
+        if ks.key.eq_ignore_ascii_case("x") {
+            if buf.has_selection(value.len()) {
+                if !password {
+                    let r = buf.selection_range(value.len());
+                    write_copy(cx, value[r].to_string());
+                }
+                buf.replace_selection(value, "");
+                return CommonKeyResult::Edited;
+            }
+            return CommonKeyResult::Moved;
+        }
+        if ks.key.eq_ignore_ascii_case("v") {
+            if let Some(pasted) = read_paste(cx) {
+                let clean = if buf.single_line {
+                    pasted.replace("\r\n", " ").replace(['\r', '\n'], " ")
+                } else {
+                    pasted.replace("\r\n", "\n")
+                };
+                buf.replace_selection(value, &clean);
+                return CommonKeyResult::Edited;
+            }
+            return CommonKeyResult::Moved;
+        }
+    }
+
+    let shift = ks.modifiers.shift;
+    match ks.key.as_str() {
+        "left" => {
+            let next = if !shift && buf.has_selection(value.len()) {
+                buf.selection_range(value.len()).start
+            } else {
+                prev_char_boundary(value, buf.cursor)
+            };
+            buf.move_to(next, value.len(), shift);
+            CommonKeyResult::Moved
+        }
+        "right" => {
+            let next = if !shift && buf.has_selection(value.len()) {
+                buf.selection_range(value.len()).end
+            } else {
+                next_char_boundary(value, buf.cursor)
+            };
+            buf.move_to(next, value.len(), shift);
+            CommonKeyResult::Moved
+        }
+        "home" => {
+            let target = if buf.single_line {
+                0
+            } else {
+                let cur = buf.cursor.min(value.len());
+                value[..cur].rfind('\n').map_or(0, |i| i + 1)
+            };
+            buf.move_to(target, value.len(), shift);
+            CommonKeyResult::Moved
+        }
+        "end" => {
+            let target = if buf.single_line {
+                value.len()
+            } else {
+                let cur = buf.cursor.min(value.len());
+                value[cur..].find('\n').map_or(value.len(), |i| cur + i)
+            };
+            buf.move_to(target, value.len(), shift);
+            CommonKeyResult::Moved
+        }
+        "up" if !buf.single_line => {
+            buf.move_vertical(value, false, shift);
+            CommonKeyResult::Moved
+        }
+        "down" if !buf.single_line => {
+            buf.move_vertical(value, true, shift);
+            CommonKeyResult::Moved
+        }
+        "backspace" => {
+            if buf.backspace(value) {
+                CommonKeyResult::Edited
+            } else {
+                CommonKeyResult::Moved
+            }
+        }
+        "delete" => {
+            if buf.delete(value) {
+                CommonKeyResult::Edited
+            } else {
+                CommonKeyResult::Moved
+            }
+        }
+        _ => CommonKeyResult::NotHandled,
+    }
+}
+
+fn caret_el(t: &crate::Theme) -> AnyElement {
+    div()
+        .w(px(1.5))
+        .h(px(15.))
+        .bg(t.foreground)
+        .into_any_element()
+}
+
+fn render_line_segments(
+    line_text: &str,
+    line_start: usize,
+    focused: bool,
+    sel: Range<usize>,
+    cursor: usize,
+    password: bool,
+    t: &crate::Theme,
+) -> AnyElement {
+    let line_end = line_start + line_text.len();
+    let sel_bg = crate::alpha(t.ring, 0.35);
+    let shown = if password {
+        "*".repeat(line_text.chars().count())
+    } else {
+        line_text.to_string()
+    };
+
+    let map_offset = |byte_off: usize| -> usize {
+        if !password {
+            byte_off.min(shown.len())
+        } else {
+            line_text[..byte_off.min(line_text.len())].chars().count()
+        }
+    };
+
+    let s_start = sel.start.clamp(line_start, line_end) - line_start;
+    let s_end = sel.end.clamp(line_start, line_end) - line_start;
+    let has_line_sel = focused && s_start < s_end;
+    let caret_here = focused && cursor >= line_start && cursor <= line_end;
+    let c_off = if caret_here {
+        map_offset(cursor - line_start)
+    } else {
+        0
+    };
+
+    let mut row = div().flex().items_center().min_h(px(18.));
+    if has_line_sel {
+        let ms = map_offset(s_start);
+        let me = map_offset(s_end);
+        let before = &shown[..ms];
+        let mid = &shown[ms..me];
+        let after = &shown[me..];
+        if !before.is_empty() {
+            row = row.child(before.to_string());
+        }
+        if caret_here && c_off == ms {
+            row = row.child(caret_el(t));
+        }
+        if !mid.is_empty() {
+            row = row.child(div().bg(sel_bg).child(mid.to_string()));
+        }
+        if caret_here && c_off == me {
+            row = row.child(caret_el(t));
+        }
+        if !after.is_empty() {
+            row = row.child(after.to_string());
+        }
+    } else if caret_here {
+        let before = &shown[..c_off];
+        let after = &shown[c_off..];
+        if !before.is_empty() {
+            row = row.child(before.to_string());
+        }
+        row = row.child(caret_el(t));
+        if !after.is_empty() {
+            row = row.child(after.to_string());
+        }
+    } else if !shown.is_empty() {
+        row = row.child(shown);
+    }
+    row.into_any_element()
+}
+
 pub struct TextInput {
     pub placeholder: SharedString,
     pub value: String,
     pub bare: bool,
     pub password: bool,
-    cursor: usize,
+    buf: EditState,
     focus: FocusHandle,
 }
 
@@ -90,7 +526,7 @@ impl TextInput {
             value: String::new(),
             bare: false,
             password: false,
-            cursor: 0,
+            buf: EditState::new(true),
             focus: cx.focus_handle(),
         }
     }
@@ -105,7 +541,7 @@ impl TextInput {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
-        self.cursor = self.value.len();
+        self.buf.reset_to_end(&self.value);
         cx.notify();
     }
 
@@ -117,76 +553,28 @@ impl TextInput {
         self.set_value(String::new(), cx);
     }
 
-    fn insert_at_cursor(&mut self, text: &str) {
-        let pos = self.cursor.min(self.value.len());
-        self.value.insert_str(pos, text);
-        self.cursor = pos + text.len();
-    }
-
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        let paste = (ks.modifiers.control || ks.modifiers.platform)
-            && !ks.modifiers.alt
-            && ks.key.eq_ignore_ascii_case("v");
-        if paste {
-            if let Some(pasted) = read_paste(cx) {
-                let single_line = pasted.replace("\r\n", " ").replace(['\r', '\n'], " ");
-                self.insert_at_cursor(&single_line);
-                cx.emit(Changed(self.value.clone()));
-                cx.notify();
-            }
+        if ks.key == "enter" {
+            cx.emit(Submitted(self.value.clone()));
             return;
         }
-        match ks.key.as_str() {
-            "enter" => {
-                cx.emit(Submitted(self.value.clone()));
-                return;
-            }
-            "left" => {
-                self.cursor = prev_char_boundary(&self.value, self.cursor);
+        match handle_common_key(&mut self.buf, &mut self.value, self.password, ks, cx) {
+            CommonKeyResult::Moved => {
                 cx.notify();
                 return;
             }
-            "right" => {
-                self.cursor = next_char_boundary(&self.value, self.cursor);
+            CommonKeyResult::Edited => {
+                cx.emit(Changed(self.value.clone()));
                 cx.notify();
                 return;
             }
-            "home" => {
-                self.cursor = 0;
-                cx.notify();
-                return;
-            }
-            "end" => {
-                self.cursor = self.value.len();
-                cx.notify();
-                return;
-            }
-            "backspace" => {
-                if self.cursor > 0 {
-                    let prev = prev_char_boundary(&self.value, self.cursor);
-                    self.value.drain(prev..self.cursor);
-                    self.cursor = prev;
-                    cx.emit(Changed(self.value.clone()));
-                    cx.notify();
-                }
-                return;
-            }
-            "delete" => {
-                if self.cursor < self.value.len() {
-                    let next = next_char_boundary(&self.value, self.cursor);
-                    self.value.drain(self.cursor..next);
-                    cx.emit(Changed(self.value.clone()));
-                    cx.notify();
-                }
-                return;
-            }
-            _ => {}
+            CommonKeyResult::NotHandled => {}
         }
         if is_printable(ks)
             && let Some(ch) = &ks.key_char
         {
-            self.insert_at_cursor(ch);
+            self.buf.replace_selection(&mut self.value, ch);
             cx.emit(Changed(self.value.clone()));
             cx.notify();
         }
@@ -215,11 +603,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let pos = utf16_len(&self.value[..self.cursor.min(self.value.len())]);
-        Some(UTF16Selection {
-            range: pos..pos,
-            reversed: false,
-        })
+        Some(self.buf.selected_text_range(&self.value))
     }
 
     fn marked_text_range(
@@ -227,10 +611,15 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        None
+        self.buf.marked_text_range(&self.value)
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.buf.marked.take().is_some() {
+            cx.emit(Changed(self.value.clone()));
+            cx.notify();
+        }
+    }
 
     fn replace_text_in_range(
         &mut self,
@@ -239,15 +628,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clean = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-        if let Some(r) = range {
-            let br = utf16_range_to_byte_range(&self.value, r);
-            let start = br.start;
-            self.value.replace_range(br, &clean);
-            self.cursor = start + clean.len();
-        } else {
-            self.insert_at_cursor(&clean);
-        }
+        self.buf.commit_text(&mut self.value, range, text);
         cx.emit(Changed(self.value.clone()));
         cx.notify();
     }
@@ -256,11 +637,13 @@ impl EntityInputHandler for TextInput {
         &mut self,
         range: Option<Range<usize>>,
         new_text: &str,
-        _new_selected_range: Option<Range<usize>>,
-        window: &mut Window,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace_text_in_range(range, new_text, window, cx);
+        self.buf
+            .mark_text(&mut self.value, range, new_text, new_selected_range);
+        cx.notify();
     }
 
     fn bounds_for_range(
@@ -275,11 +658,15 @@ impl EntityInputHandler for TextInput {
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(utf16_len(&self.value[..self.cursor.min(self.value.len())]))
+        let pad_x = if self.bare { 0.0 } else { 10.0 };
+        let b = self
+            .buf
+            .byte_index_for_point(&self.value, point, pad_x, 0.0);
+        Some(utf16_len(&self.value[..b]))
     }
 }
 
@@ -296,28 +683,34 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::Theme::of(cx);
         let focused = self.focus.is_focused(window);
-        let display: SharedString = if self.value.is_empty() {
-            self.placeholder.clone()
-        } else if self.password {
-            "*".repeat(self.value.chars().count()).into()
-        } else {
-            self.value.clone().into()
-        };
-        let color = if self.value.is_empty() {
-            t.muted_foreground
-        } else {
-            t.foreground
-        };
         let entity = cx.entity();
         let focus = self.focus.clone();
+        let bounds_cell = self.buf.bounds.clone();
         let ime = canvas(
-            |_, _, _| {},
+            move |bounds, _, _| bounds_cell.set(bounds),
             move |bounds, _, window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
             },
         )
         .absolute()
         .inset_0();
+        let body = if self.value.is_empty() {
+            let mut row = div().flex().items_center().text_color(t.muted_foreground);
+            if focused {
+                row = row.child(caret_el(&t));
+            }
+            row.child(self.placeholder.clone()).into_any_element()
+        } else {
+            render_line_segments(
+                &self.value,
+                0,
+                focused,
+                self.buf.selection_range(self.value.len()),
+                self.buf.cursor,
+                self.password,
+                &t,
+            )
+        };
         let mut el = div()
             .relative()
             .track_focus(&self.focus)
@@ -326,16 +719,22 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .text_size(px(13.))
-            .text_color(color)
+            .text_color(t.foreground)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, _cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
+                    let pad_x = if this.bare { 0.0 } else { 10.0 };
+                    let idx = this
+                        .buf
+                        .byte_index_for_point(&this.value, ev.position, pad_x, 0.0);
+                    this.buf.move_to(idx, this.value.len(), ev.modifiers.shift);
+                    cx.notify();
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))
             .child(ime)
-            .child(display);
+            .child(body);
         if !self.bare {
             el = el
                 .px(px(10.))
@@ -356,7 +755,7 @@ pub struct Textarea {
     pub submit_on_enter: bool,
     pub min_height: Pixels,
     pub max_height: Option<Pixels>,
-    cursor: usize,
+    buf: EditState,
     focus: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -374,7 +773,7 @@ impl Textarea {
             submit_on_enter: false,
             min_height: px(64.),
             max_height: None,
-            cursor: 0,
+            buf: EditState::new(false),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
@@ -390,7 +789,7 @@ impl Textarea {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
-        self.cursor = self.value.len();
+        self.buf.reset_to_end(&self.value);
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -403,85 +802,43 @@ impl Textarea {
         self.set_value(String::new(), cx);
     }
 
-    fn insert_at_cursor(&mut self, text: &str) {
-        let pos = self.cursor.min(self.value.len());
-        self.value.insert_str(pos, text);
-        self.cursor = pos + text.len();
+    fn maybe_scroll_end(&self) {
+        if self.buf.cursor >= self.value.len() {
+            self.scroll.scroll_to_bottom();
+        }
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        let paste = (ks.modifiers.control || ks.modifiers.platform)
-            && !ks.modifiers.alt
-            && ks.key.eq_ignore_ascii_case("v");
-        if paste {
-            if let Some(pasted) = read_paste(cx) {
-                self.insert_at_cursor(&pasted.replace("\r\n", "\n"));
-                self.scroll.scroll_to_bottom();
-                cx.emit(Changed(self.value.clone()));
-                cx.notify();
+        if ks.key == "enter" {
+            if self.submit_on_enter && !ks.modifiers.shift {
+                cx.emit(Submitted(self.value.clone()));
+                return;
             }
+            self.buf.replace_selection(&mut self.value, "\n");
+            self.maybe_scroll_end();
+            cx.emit(Changed(self.value.clone()));
+            cx.notify();
             return;
         }
-        match ks.key.as_str() {
-            "enter" => {
-                if self.submit_on_enter && !ks.modifiers.shift {
-                    cx.emit(Submitted(self.value.clone()));
-                    return;
-                }
-                self.insert_at_cursor("\n");
-                self.scroll.scroll_to_bottom();
+        match handle_common_key(&mut self.buf, &mut self.value, false, ks, cx) {
+            CommonKeyResult::Moved => {
+                cx.notify();
+                return;
+            }
+            CommonKeyResult::Edited => {
+                self.maybe_scroll_end();
                 cx.emit(Changed(self.value.clone()));
                 cx.notify();
                 return;
             }
-            "left" => {
-                self.cursor = prev_char_boundary(&self.value, self.cursor);
-                cx.notify();
-                return;
-            }
-            "right" => {
-                self.cursor = next_char_boundary(&self.value, self.cursor);
-                cx.notify();
-                return;
-            }
-            "home" => {
-                self.cursor = 0;
-                cx.notify();
-                return;
-            }
-            "end" => {
-                self.cursor = self.value.len();
-                cx.notify();
-                return;
-            }
-            "backspace" => {
-                if self.cursor > 0 {
-                    let prev = prev_char_boundary(&self.value, self.cursor);
-                    self.value.drain(prev..self.cursor);
-                    self.cursor = prev;
-                    self.scroll.scroll_to_bottom();
-                    cx.emit(Changed(self.value.clone()));
-                    cx.notify();
-                }
-                return;
-            }
-            "delete" => {
-                if self.cursor < self.value.len() {
-                    let next = next_char_boundary(&self.value, self.cursor);
-                    self.value.drain(self.cursor..next);
-                    cx.emit(Changed(self.value.clone()));
-                    cx.notify();
-                }
-                return;
-            }
-            _ => {}
+            CommonKeyResult::NotHandled => {}
         }
         if is_printable(ks)
             && let Some(ch) = &ks.key_char
         {
-            self.insert_at_cursor(ch);
-            self.scroll.scroll_to_bottom();
+            self.buf.replace_selection(&mut self.value, ch);
+            self.maybe_scroll_end();
             cx.emit(Changed(self.value.clone()));
             cx.notify();
         }
@@ -507,11 +864,7 @@ impl EntityInputHandler for Textarea {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let pos = utf16_len(&self.value[..self.cursor.min(self.value.len())]);
-        Some(UTF16Selection {
-            range: pos..pos,
-            reversed: false,
-        })
+        Some(self.buf.selected_text_range(&self.value))
     }
 
     fn marked_text_range(
@@ -519,10 +872,15 @@ impl EntityInputHandler for Textarea {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        None
+        self.buf.marked_text_range(&self.value)
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.buf.marked.take().is_some() {
+            cx.emit(Changed(self.value.clone()));
+            cx.notify();
+        }
+    }
 
     fn replace_text_in_range(
         &mut self,
@@ -531,16 +889,8 @@ impl EntityInputHandler for Textarea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clean = text.replace("\r\n", "\n");
-        if let Some(r) = range {
-            let br = utf16_range_to_byte_range(&self.value, r);
-            let start = br.start;
-            self.value.replace_range(br, &clean);
-            self.cursor = start + clean.len();
-        } else {
-            self.insert_at_cursor(&clean);
-        }
-        self.scroll.scroll_to_bottom();
+        self.buf.commit_text(&mut self.value, range, text);
+        self.maybe_scroll_end();
         cx.emit(Changed(self.value.clone()));
         cx.notify();
     }
@@ -549,11 +899,13 @@ impl EntityInputHandler for Textarea {
         &mut self,
         range: Option<Range<usize>>,
         new_text: &str,
-        _new_selected_range: Option<Range<usize>>,
-        window: &mut Window,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace_text_in_range(range, new_text, window, cx);
+        self.buf
+            .mark_text(&mut self.value, range, new_text, new_selected_range);
+        cx.notify();
     }
 
     fn bounds_for_range(
@@ -568,11 +920,15 @@ impl EntityInputHandler for Textarea {
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(utf16_len(&self.value[..self.cursor.min(self.value.len())]))
+        let (pad_x, pad_y) = if self.bare { (0.0, 0.0) } else { (10.0, 8.0) };
+        let b = self
+            .buf
+            .byte_index_for_point(&self.value, point, pad_x, pad_y);
+        Some(utf16_len(&self.value[..b]))
     }
 }
 
@@ -589,26 +945,41 @@ impl Render for Textarea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::Theme::of(cx);
         let focused = self.focus.is_focused(window);
-        let display: SharedString = if self.value.is_empty() {
-            self.placeholder.clone()
-        } else {
-            self.value.clone().into()
-        };
-        let color = if self.value.is_empty() {
-            t.muted_foreground
-        } else {
-            t.foreground
-        };
         let entity = cx.entity();
         let focus = self.focus.clone();
+        let bounds_cell = self.buf.bounds.clone();
         let ime = canvas(
-            |_, _, _| {},
+            move |bounds, _, _| bounds_cell.set(bounds),
             move |bounds, _, window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
             },
         )
         .absolute()
         .inset_0();
+        let body = if self.value.is_empty() {
+            let mut row = div().flex().items_center().text_color(t.muted_foreground);
+            if focused {
+                row = row.child(caret_el(&t));
+            }
+            row.child(self.placeholder.clone()).into_any_element()
+        } else {
+            let sel = self.buf.selection_range(self.value.len());
+            let mut lines_col = div().flex().flex_col().w_full();
+            let mut offset = 0usize;
+            for line in self.value.split('\n') {
+                lines_col = lines_col.child(render_line_segments(
+                    line,
+                    offset,
+                    focused,
+                    sel.clone(),
+                    self.buf.cursor,
+                    false,
+                    &t,
+                ));
+                offset += line.len() + 1;
+            }
+            lines_col.into_any_element()
+        };
         let mut el = div()
             .id("textarea-scroll")
             .relative()
@@ -619,16 +990,22 @@ impl Render for Textarea {
             .flex()
             .items_start()
             .text_size(px(13.))
-            .text_color(color)
+            .text_color(t.foreground)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, _cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
+                    let (pad_x, pad_y) = if this.bare { (0.0, 0.0) } else { (10.0, 8.0) };
+                    let idx = this
+                        .buf
+                        .byte_index_for_point(&this.value, ev.position, pad_x, pad_y);
+                    this.buf.move_to(idx, this.value.len(), ev.modifiers.shift);
+                    cx.notify();
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))
             .child(ime)
-            .child(display);
+            .child(body);
         if let Some(max_h) = self.max_height {
             el = el.max_h(max_h).overflow_y_scroll();
         }
@@ -636,11 +1013,49 @@ impl Render for Textarea {
             el = el
                 .px(px(10.))
                 .py(px(8.))
-                .rounded(px(8.))
+                .rounded(px(6.))
                 .bg(t.background)
                 .border_1()
                 .border_color(if focused { t.ring } else { t.input });
         }
         el
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_replace_and_ime_marking() {
+        let mut val = "hello world".to_string();
+        let mut buf = EditState::new(false);
+        buf.select_all(val.len());
+        assert_eq!(buf.selection_range(val.len()), 0..11);
+
+        buf.move_to(5, val.len(), false);
+        buf.move_to(11, val.len(), true);
+        assert_eq!(buf.selection_range(val.len()), 5..11);
+
+        buf.mark_text(&mut val, None, "nihao", None);
+        assert_eq!(val, "hellonihao");
+        assert_eq!(buf.marked_text_range(&val), Some(5..10));
+
+        buf.commit_text(&mut val, None, "你好");
+        assert_eq!(val, "hello你好");
+        assert_eq!(buf.marked_text_range(&val), None);
+    }
+
+    #[test]
+    fn vertical_movement_preserves_column() {
+        let val = "abcd\nxy\n12345";
+        let mut buf = EditState::new(false);
+        buf.move_to(3, val.len(), false); // 'd' on line 1 (col 3)
+        buf.move_vertical(val, true, false);
+        assert_eq!(buf.cursor, 7); // end of "xy" (len 2)
+        buf.move_vertical(val, true, false);
+        assert_eq!(buf.cursor, 10); // col 2 on "12345"
+        buf.move_vertical(val, false, false);
+        assert_eq!(buf.cursor, 7);
     }
 }

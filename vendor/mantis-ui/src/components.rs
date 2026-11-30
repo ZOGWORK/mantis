@@ -252,31 +252,40 @@ impl Button {
     }
 }
 
+fn button_style(
+    variant: ButtonVariant,
+    size: ButtonSize,
+    t: &crate::Theme,
+) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla, Pixels, Pixels, Pixels) {
+    let (bg, fg, border) = match variant {
+        ButtonVariant::Default | ButtonVariant::Primary => {
+            (t.primary, t.primary_foreground, t.primary)
+        }
+        ButtonVariant::Secondary => (t.secondary, t.secondary_foreground, t.secondary),
+        ButtonVariant::Outline => (crate::alpha(t.background, 0.), t.foreground, t.border),
+        ButtonVariant::Ghost => (
+            crate::alpha(t.background, 0.),
+            t.foreground,
+            crate::alpha(t.border, 0.),
+        ),
+        ButtonVariant::Destructive => (t.destructive, t.destructive_foreground, t.destructive),
+    };
+    let (h, px_pad, text_sz) = match size {
+        ButtonSize::Xs => (px(22.), px(7.), px(11.)),
+        ButtonSize::Sm => (px(26.), px(10.), px(12.)),
+        ButtonSize::Md => (px(32.), px(12.), px(13.)),
+        ButtonSize::Lg => (px(38.), px(16.), px(14.)),
+        ButtonSize::Icon => (px(28.), px(6.), px(13.)),
+        ButtonSize::IconXs => (px(20.), px(4.), px(11.)),
+        ButtonSize::IconSm => (px(24.), px(5.), px(12.)),
+    };
+    (bg, fg, border, h, px_pad, text_sz)
+}
+
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let (bg, fg, border) = match self.variant {
-            ButtonVariant::Default | ButtonVariant::Primary => {
-                (t.primary, t.primary_foreground, t.primary)
-            }
-            ButtonVariant::Secondary => (t.secondary, t.secondary_foreground, t.secondary),
-            ButtonVariant::Outline => (crate::alpha(t.background, 0.), t.foreground, t.border),
-            ButtonVariant::Ghost => (
-                crate::alpha(t.background, 0.),
-                t.foreground,
-                crate::alpha(t.border, 0.),
-            ),
-            ButtonVariant::Destructive => (t.destructive, t.destructive_foreground, t.destructive),
-        };
-        let (h, px_pad, text_sz) = match self.size {
-            ButtonSize::Xs => (px(22.), px(7.), px(11.)),
-            ButtonSize::Sm => (px(26.), px(10.), px(12.)),
-            ButtonSize::Md => (px(32.), px(12.), px(13.)),
-            ButtonSize::Lg => (px(38.), px(16.), px(14.)),
-            ButtonSize::Icon => (px(28.), px(6.), px(13.)),
-            ButtonSize::IconXs => (px(20.), px(4.), px(11.)),
-            ButtonSize::IconSm => (px(24.), px(5.), px(12.)),
-        };
+        let (bg, fg, border, h, px_pad, text_sz) = button_style(self.variant, self.size, &t);
         let mut el = div()
             .id(self.id)
             .flex()
@@ -378,30 +387,33 @@ impl GroupButton {
 impl RenderOnce for GroupButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let fg = if self.active {
-            t.accent_foreground
-        } else {
-            t.muted_foreground
-        };
+        let (mut bg, mut fg, mut border, h, px_pad, text_sz) =
+            button_style(self.variant, self.size, &t);
+        if self.active {
+            bg = t.accent;
+            fg = t.accent_foreground;
+            border = t.accent;
+        } else if matches!(self.variant, ButtonVariant::Ghost) {
+            fg = t.muted_foreground;
+        }
+        let icon_sz = px(f32::from(text_sz) + 1.0);
         let mut el = div()
             .id(self.id)
             .flex()
             .items_center()
             .justify_center()
             .gap(px(4.))
-            .h(px(24.))
-            .px(px(8.))
+            .h(h)
+            .px(px_pad)
             .rounded(px(5.))
-            .text_size(px(12.))
+            .border_1()
+            .border_color(border)
+            .text_size(text_sz)
             .cursor_pointer()
-            .bg(if self.active {
-                t.accent
-            } else {
-                crate::alpha(t.background, 0.)
-            })
+            .bg(bg)
             .text_color(fg);
         if let Some(icon) = self.icon {
-            el = el.child(Icon::new(icon).size(px(13.)).color(fg));
+            el = el.child(Icon::new(icon).size(icon_sz).color(fg));
         }
         if !self.label.is_empty() {
             el = el.child(self.label);
@@ -2198,6 +2210,7 @@ pub struct MessageScroller {
     id: ElementId,
     handle: gpui::ScrollHandle,
     auto: bool,
+    edge_threshold: Pixels,
     gap_px: Option<Pixels>,
     pad: Option<gpui::Edges<Pixels>>,
     items: Vec<MessageScrollerItem>,
@@ -2209,6 +2222,7 @@ impl MessageScroller {
             id: id.into(),
             handle: handle.scroll.clone(),
             auto: false,
+            edge_threshold: px(64.),
             gap_px: None,
             pad: None,
             items: Vec::new(),
@@ -2220,7 +2234,8 @@ impl MessageScroller {
         self
     }
 
-    pub fn scroll_edge_threshold(self, _px: Pixels) -> Self {
+    pub fn scroll_edge_threshold(mut self, px_thresh: Pixels) -> Self {
+        self.edge_threshold = px_thresh;
         self
     }
 
@@ -2247,7 +2262,12 @@ impl MessageScroller {
 impl RenderOnce for MessageScroller {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         if self.auto {
-            self.handle.scroll_to_bottom();
+            let max_y = f32::from(self.handle.max_offset().height);
+            let cur_y = -f32::from(self.handle.offset().y);
+            let dist = (max_y - cur_y).max(0.0);
+            if max_y <= 0.0 || dist <= f32::from(self.edge_threshold) {
+                self.handle.scroll_to_bottom();
+            }
         }
         let mut d = div()
             .id(self.id)
@@ -2593,16 +2613,27 @@ impl ContextMenu {
 
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let active_menu = window.use_keyed_state(
+            ElementId::Name("__active_context_menu".into()),
+            cx,
+            |_, _| Option::<ElementId>::None,
+        );
         let pos_state = window.use_keyed_state(crate::key(&self.id, "pos"), cx, |_, _| {
             Option::<gpui::Point<Pixels>>::None
         });
-        let pos = *pos_state.read(cx);
+        let is_active = active_menu.read(cx).as_ref() == Some(&self.id);
+        let pos = if is_active { *pos_state.read(cx) } else { None };
+        let my_id = self.id.clone();
+        let active_open = active_menu.clone();
+        let active_close_pick = active_menu.clone();
+        let active_close_out = active_menu;
         let open_pos = pos_state.clone();
         let close_out = pos_state.clone();
         let close_pick = pos_state;
         let mut d = div().id(self.id).flex().flex_col().on_mouse_down(
             gpui::MouseButton::Right,
             move |ev, _, cx| {
+                active_open.update(cx, |a, _| *a = Some(my_id.clone()));
                 open_pos.update(cx, |p, _| *p = Some(ev.position));
             },
         );
@@ -2616,10 +2647,13 @@ impl RenderOnce for ContextMenu {
                     gpui::anchored().position(at).snap_to_window().child(
                         div()
                             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
                                 close_pick.update(cx, |p, _| *p = None);
+                                active_close_pick.update(cx, |a, _| *a = None);
                             })
                             .on_mouse_down_out(move |_, _, cx| {
                                 close_out.update(cx, |p, _| *p = None);
+                                active_close_out.update(cx, |a, _| *a = None);
                             })
                             .child(self.menu),
                     ),
@@ -2717,6 +2751,7 @@ impl RenderOnce for Popover {
         {
             let mut panel = div()
                 .mt(px(4.))
+                .p(px(16.))
                 .rounded(px(10.))
                 .bg(t.popover)
                 .border_1()

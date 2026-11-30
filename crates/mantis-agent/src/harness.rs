@@ -42,12 +42,8 @@ pub(crate) fn command_for(program: &Path) -> Command {
     {
         if let Some(ext) = program.extension().and_then(|e| e.to_str())
             && (ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+            && let Some(cmd) = npm_node_command(program)
         {
-            if let Some(cmd) = npm_node_command(program) {
-                return cmd;
-            }
-            let mut cmd = Command::new("cmd");
-            cmd.args(["/D", "/C", &program.to_string_lossy()]);
             return cmd;
         }
     }
@@ -58,31 +54,32 @@ pub(crate) fn command_for(program: &Path) -> Command {
 fn npm_node_command(shim: &Path) -> Option<Command> {
     let dir = shim.parent()?;
     let text = std::fs::read_to_string(shim).ok()?;
-    let idx = text.find("node_modules")?;
-    let rest = &text[idx..];
-    let end = rest
-        .find(['"', '\'', ' ', '\t', '\r', '\n'])
-        .unwrap_or(rest.len());
-    let target = dir.join(rest[..end].replace('/', "\\"));
-    if !target.is_file() {
-        return None;
+    for (idx, _) in text.match_indices("node_modules") {
+        let rest = &text[idx..];
+        let end = rest
+            .find(['"', '\'', ' ', '\t', '\r', '\n', ';'])
+            .unwrap_or(rest.len());
+        let target = dir.join(rest[..end].replace('/', "\\"));
+        if !target.is_file() {
+            continue;
+        }
+        let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.eq_ignore_ascii_case("exe") {
+            return Some(Command::new(target));
+        }
+        if matches!(ext.to_ascii_lowercase().as_str(), "js" | "mjs" | "cjs") {
+            let node = dir.join("node.exe");
+            let exe = if node.is_file() {
+                node
+            } else {
+                PathBuf::from("node.exe")
+            };
+            let mut cmd = Command::new(exe);
+            cmd.arg(target);
+            return Some(cmd);
+        }
     }
-    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if ext.eq_ignore_ascii_case("exe") {
-        return Some(Command::new(target));
-    }
-    if !matches!(ext.to_ascii_lowercase().as_str(), "js" | "mjs" | "cjs") {
-        return None;
-    }
-    let node = dir.join("node.exe");
-    let exe = if node.is_file() {
-        node
-    } else {
-        PathBuf::from("node.exe")
-    };
-    let mut cmd = Command::new(exe);
-    cmd.arg(target);
-    Some(cmd)
+    None
 }
 
 /// Run an agent program in the person's own home, where its sign-in is, even when Mantis
@@ -383,14 +380,14 @@ impl Harness {
         let mut stdin = child.stdin.take();
         let lines = lines_of(child.stdout.take().context("no output from Claude Code")?);
         let errors = Arc::new(Mutex::new(String::new()));
-        if let Some(mut err) = child.stderr.take() {
+        let stderr_thread = child.stderr.take().map(|mut err| {
             let errors = errors.clone();
             std::thread::spawn(move || {
                 let mut text = String::new();
                 let _ = err.read_to_string(&mut text);
                 *errors.lock().unwrap_or_else(|p| p.into_inner()) = text;
-            });
-        }
+            })
+        });
         if let Some(input) = stdin.as_mut() {
             say(input, prompt)?;
         }
@@ -431,7 +428,9 @@ impl Harness {
         if run.stopped {
             return Ok(run);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if let Some(handle) = stderr_thread {
+            let _ = handle.join();
+        }
         let said = format!(
             "{}\n{}",
             errors.lock().unwrap_or_else(|p| p.into_inner()),
