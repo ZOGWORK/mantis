@@ -1852,7 +1852,7 @@ impl RenderOnce for ScrollArea {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let mut d = div().id(self.id).flex().flex_col().w_full();
         if self.horizontal_scroll {
-            d = d.overflow_x_scroll();
+            d = d.overflow_scroll();
         } else {
             d = d.overflow_y_scroll();
         }
@@ -1991,9 +1991,15 @@ impl RenderOnce for ResizablePanelGroup {
                         }
                         let prefix: f32 = sizes[..h_idx].iter().sum();
                         let pair_sum = sizes[h_idx] + sizes[h_idx + 1];
-                        let min_a = mins[h_idx];
-                        let max_a = (pair_sum - mins[h_idx + 1]).max(min_a);
-                        let new_a = (pos_pct - prefix).clamp(min_a, max_a);
+                        let min_a = mins[h_idx].min(pair_sum);
+                        let min_b = mins[h_idx + 1].min(pair_sum);
+                        let (lo, hi) = if min_a <= pair_sum - min_b {
+                            (min_a, pair_sum - min_b)
+                        } else {
+                            let half = pair_sum * 0.5;
+                            (half, half)
+                        };
+                        let new_a = (pos_pct - prefix).clamp(lo, hi);
                         sizes[h_idx] = new_a;
                         sizes[h_idx + 1] = pair_sum - new_a;
                     });
@@ -2212,7 +2218,7 @@ impl MessageScrollerItem {
 
 impl RenderOnce for MessageScrollerItem {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut d = div().flex().flex_col().w_full().min_w_0();
+        let d = div().flex().flex_col().w_full().min_w_0();
         if let Some(id) = self.message_id {
             return d
                 .id(SharedString::from(id))

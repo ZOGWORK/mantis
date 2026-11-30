@@ -330,6 +330,7 @@ impl EditState {
         point: Point<Pixels>,
         pad_x: f32,
         pad_y: f32,
+        scroll_y: f32,
         window: &Window,
     ) -> usize {
         let b = self.bounds.get();
@@ -369,7 +370,7 @@ impl EditState {
         if self.single_line {
             return shape_col(value);
         }
-        let rel_y = (f32::from(point.y - b.origin.y) - pad_y).max(0.0);
+        let rel_y = (f32::from(point.y - b.origin.y) - pad_y + scroll_y).max(0.0);
         let target_line = (rel_y / line_h).floor() as usize;
         let mut line_start = 0usize;
         let mut line_idx = 0usize;
@@ -399,6 +400,7 @@ impl EditState {
         element_bounds: Bounds<Pixels>,
         pad_x: f32,
         pad_y: f32,
+        scroll_y: f32,
         window: &Window,
     ) -> Bounds<Pixels> {
         let byte_pos = utf16_offset_to_byte(value, range_utf16.start).min(value.len());
@@ -436,7 +438,7 @@ impl EditState {
             )
         };
         let x = element_bounds.origin.x + px(pad_x + x_off);
-        let y = element_bounds.origin.y + px(pad_y + line_idx as f32 * line_h);
+        let y = element_bounds.origin.y + px(pad_y + line_idx as f32 * line_h - scroll_y);
         Bounds::new(Point::new(x, y), gpui::Size::new(px(2.0), px(line_h)))
     }
 
@@ -887,6 +889,7 @@ impl EntityInputHandler for TextInput {
             element_bounds,
             pad_x,
             0.0,
+            0.0,
             window,
         ))
     }
@@ -898,9 +901,15 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let pad_x = if self.bare { 0.0 } else { 10.0 };
-        let b =
-            self.buf
-                .byte_index_for_point(&self.value, self.password, point, pad_x, 0.0, window);
+        let b = self.buf.byte_index_for_point(
+            &self.value,
+            self.password,
+            point,
+            pad_x,
+            0.0,
+            0.0,
+            window,
+        );
         Some(utf16_len(&self.value[..b]))
     }
 }
@@ -976,6 +985,7 @@ impl Render for TextInput {
                         ev.position,
                         pad_x,
                         0.0,
+                        0.0,
                         window,
                     );
                     this.buf.move_to(idx, this.value.len(), ev.modifiers.shift);
@@ -990,6 +1000,7 @@ impl Render for TextInput {
                         this.password,
                         ev.position,
                         pad_x,
+                        0.0,
                         0.0,
                         window,
                     );
@@ -1193,6 +1204,7 @@ impl EntityInputHandler for Textarea {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let (pad_x, pad_y) = if self.bare { (0.0, 0.0) } else { (10.0, 8.0) };
+        let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
         Some(self.buf.bounds_for_range(
             &self.value,
             false,
@@ -1200,6 +1212,7 @@ impl EntityInputHandler for Textarea {
             element_bounds,
             pad_x,
             pad_y,
+            scroll_y,
             window,
         ))
     }
@@ -1211,9 +1224,16 @@ impl EntityInputHandler for Textarea {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let (pad_x, pad_y) = if self.bare { (0.0, 0.0) } else { (10.0, 8.0) };
-        let b = self
-            .buf
-            .byte_index_for_point(&self.value, false, point, pad_x, pad_y, window);
+        let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
+        let b = self.buf.byte_index_for_point(
+            &self.value,
+            false,
+            point,
+            pad_x,
+            pad_y,
+            scroll_y,
+            window,
+        );
         Some(utf16_len(&self.value[..b]))
     }
 }
@@ -1292,12 +1312,14 @@ impl Render for Textarea {
                     this.focus.focus(window);
                     this.buf.dragging = true;
                     let (pad_x, pad_y) = if this.bare { (0.0, 0.0) } else { (10.0, 8.0) };
+                    let scroll_y = (-f32::from(this.scroll.offset().y)).max(0.0);
                     let idx = this.buf.byte_index_for_point(
                         &this.value,
                         false,
                         ev.position,
                         pad_x,
                         pad_y,
+                        scroll_y,
                         window,
                     );
                     this.buf.move_to(idx, this.value.len(), ev.modifiers.shift);
@@ -1307,12 +1329,14 @@ impl Render for Textarea {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.buf.dragging && ev.pressed_button == Some(MouseButton::Left) {
                     let (pad_x, pad_y) = if this.bare { (0.0, 0.0) } else { (10.0, 8.0) };
+                    let scroll_y = (-f32::from(this.scroll.offset().y)).max(0.0);
                     let idx = this.buf.byte_index_for_point(
                         &this.value,
                         false,
                         ev.position,
                         pad_x,
                         pad_y,
+                        scroll_y,
                         window,
                     );
                     this.buf.move_to(idx, this.value.len(), true);

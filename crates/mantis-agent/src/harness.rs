@@ -437,9 +437,17 @@ impl Harness {
         if let Some(mut err) = child.stderr.take() {
             let errors = errors.clone();
             std::thread::spawn(move || {
-                let mut text = String::new();
-                let _ = err.read_to_string(&mut text);
-                *errors.lock().unwrap_or_else(|p| p.into_inner()) = text;
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = err.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    errors
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_str(&chunk);
+                }
                 let _ = err_done_tx.send(());
             });
         } else {
