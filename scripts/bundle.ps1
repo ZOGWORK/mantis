@@ -11,6 +11,9 @@ Set-Location $RepoRoot
 $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;" + $env:PATH
 
 cargo build --release -p mantis-app -p mantis-cli -p mantis-store
+if ($LASTEXITCODE -ne 0) {
+    throw "cargo build failed with exit code $LASTEXITCODE"
+}
 
 $Stage = Join-Path $OutDir "Mantis-windows-x64"
 if (Test-Path $Stage) {

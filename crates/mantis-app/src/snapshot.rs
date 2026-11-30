@@ -240,7 +240,7 @@ mod imp {
         let ok = unsafe { PrintWindow(hwnd, hdc_mem, 3) };
         let bgra = unsafe { std::slice::from_raw_parts(bits as *const u8, w * h * 4) };
         let mut rgba = Vec::with_capacity(w * h * 4);
-        for px in bgra.chunks_exact(4) {
+        for px in bgra.as_chunks::<4>().0 {
             rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
         }
         unsafe {

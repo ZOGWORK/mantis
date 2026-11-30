@@ -101,17 +101,10 @@ pub fn find_program(name: &str, env: &str, key: &str) -> Option<PathBuf> {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
             places.push(local.join("Programs"));
         }
-        let exts = ["exe", "cmd", "bat"];
         for dir in places {
-            let direct = dir.join(name);
-            if crate::harness::runnable(&direct) {
-                return Some(direct);
-            }
-            for ext in exts {
-                let cand = dir.join(format!("{name}.{ext}"));
-                if crate::harness::runnable(&cand) {
-                    return Some(cand);
-                }
+            let cand = dir.join(format!("{name}.exe"));
+            if crate::harness::runnable(&cand) {
+                return Some(cand);
             }
         }
         None

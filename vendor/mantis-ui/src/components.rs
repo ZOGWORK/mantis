@@ -9,7 +9,9 @@ use std::rc::Rc;
 // Tooltip
 // ---------------------------------------------------------------------------
 
-pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub fn tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |_window, cx| {
         let text = text.clone();
@@ -50,7 +52,11 @@ pub struct Icon {
 
 impl Icon {
     pub fn new(name: impl Into<SharedString>) -> Self {
-        Self { name: name.into(), size: px(16.), color: None }
+        Self {
+            name: name.into(),
+            size: px(16.),
+            color: None,
+        }
     }
 
     pub fn size(mut self, size: Pixels) -> Self {
@@ -66,7 +72,9 @@ impl Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self.color.unwrap_or_else(|| crate::Theme::of(cx).foreground);
+        let color = self
+            .color
+            .unwrap_or_else(|| crate::Theme::of(cx).foreground);
         svg()
             .path(format!("icons/{}.svg", self.name))
             .size(self.size)
@@ -110,7 +118,10 @@ pub struct ChatText {
 
 impl ChatText {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), truncate: false }
+        Self {
+            text: text.into(),
+            truncate: false,
+        }
     }
 
     pub fn truncate(mut self) -> Self {
@@ -121,11 +132,16 @@ impl ChatText {
 
 impl RenderOnce for ChatText {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut d = div().w_full().min_w_0().child(self.text);
         if self.truncate {
-            d = d.truncate();
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(gpui::StyledText::new(self.text))
+                .into_any_element()
+        } else {
+            gpui::StyledText::new(self.text).into_any_element()
         }
-        d
     }
 }
 
@@ -240,10 +256,16 @@ impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
         let (bg, fg, border) = match self.variant {
-            ButtonVariant::Default | ButtonVariant::Primary => (t.primary, t.primary_foreground, t.primary),
+            ButtonVariant::Default | ButtonVariant::Primary => {
+                (t.primary, t.primary_foreground, t.primary)
+            }
             ButtonVariant::Secondary => (t.secondary, t.secondary_foreground, t.secondary),
             ButtonVariant::Outline => (crate::alpha(t.background, 0.), t.foreground, t.border),
-            ButtonVariant::Ghost => (crate::alpha(t.background, 0.), t.foreground, crate::alpha(t.border, 0.)),
+            ButtonVariant::Ghost => (
+                crate::alpha(t.background, 0.),
+                t.foreground,
+                crate::alpha(t.border, 0.),
+            ),
             ButtonVariant::Destructive => (t.destructive, t.destructive_foreground, t.destructive),
         };
         let (h, px_pad, text_sz) = match self.size {
@@ -270,7 +292,9 @@ impl RenderOnce for Button {
             .text_size(text_sz)
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
-            .when(!self.disabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
+            .when(!self.disabled, |d| {
+                d.cursor_pointer().hover(|s| s.opacity(0.88))
+            })
             .when(self.disabled, |d| d.opacity(0.45));
 
         if let Some(icon) = self.icon_start {
@@ -307,11 +331,27 @@ pub struct GroupButton {
 
 impl GroupButton {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), icon: None, size: ButtonSize::Sm, variant: ButtonVariant::Ghost, active: false, on_click: None }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            size: ButtonSize::Sm,
+            variant: ButtonVariant::Ghost,
+            active: false,
+            on_click: None,
+        }
     }
 
     pub fn icon(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: SharedString::default(), icon: Some(icon.into()), size: ButtonSize::IconSm, variant: ButtonVariant::Ghost, active: false, on_click: None }
+        Self {
+            id: id.into(),
+            label: SharedString::default(),
+            icon: Some(icon.into()),
+            size: ButtonSize::IconSm,
+            variant: ButtonVariant::Ghost,
+            active: false,
+            on_click: None,
+        }
     }
 
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -338,7 +378,11 @@ impl GroupButton {
 impl RenderOnce for GroupButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let fg = if self.active { t.accent_foreground } else { t.muted_foreground };
+        let fg = if self.active {
+            t.accent_foreground
+        } else {
+            t.muted_foreground
+        };
         let mut el = div()
             .id(self.id)
             .flex()
@@ -350,7 +394,11 @@ impl RenderOnce for GroupButton {
             .rounded(px(5.))
             .text_size(px(12.))
             .cursor_pointer()
-            .bg(if self.active { t.accent } else { crate::alpha(t.background, 0.) })
+            .bg(if self.active {
+                t.accent
+            } else {
+                crate::alpha(t.background, 0.)
+            })
             .text_color(fg);
         if let Some(icon) = self.icon {
             el = el.child(Icon::new(icon).size(px(13.)).color(fg));
@@ -372,7 +420,9 @@ pub struct ButtonGroup {
 
 impl ButtonGroup {
     pub fn new() -> Self {
-        Self { children: Vec::new() }
+        Self {
+            children: Vec::new(),
+        }
     }
 
     pub fn button(mut self, btn: GroupButton) -> Self {
@@ -427,11 +477,25 @@ pub struct Toggle {
 
 impl Toggle {
     pub fn new(id: impl Into<ElementId>, pressed: bool) -> Self {
-        Self { id: id.into(), pressed, size: ToggleSize::Md, icon: None, label: None, on_change: None }
+        Self {
+            id: id.into(),
+            pressed,
+            size: ToggleSize::Md,
+            icon: None,
+            label: None,
+            on_change: None,
+        }
     }
 
     pub fn icon_only(id: impl Into<ElementId>, icon: impl AsRef<str>, pressed: bool) -> Self {
-        Self { id: id.into(), pressed, size: ToggleSize::Md, icon: Some(icon.as_ref().to_string().into()), label: None, on_change: None }
+        Self {
+            id: id.into(),
+            pressed,
+            size: ToggleSize::Md,
+            icon: Some(icon.as_ref().to_string().into()),
+            label: None,
+            on_change: None,
+        }
     }
 
     pub fn size(mut self, size: ToggleSize) -> Self {
@@ -463,7 +527,11 @@ impl RenderOnce for Toggle {
             ToggleSize::Md => px(32.),
         };
         let next = !self.pressed;
-        let fg = if self.pressed { t.primary } else { t.foreground };
+        let fg = if self.pressed {
+            t.primary
+        } else {
+            t.foreground
+        };
         let mut el = div()
             .id(self.id)
             .flex()
@@ -476,7 +544,11 @@ impl RenderOnce for Toggle {
             .cursor_pointer()
             .border_1()
             .border_color(if self.pressed { t.primary } else { t.border })
-            .bg(if self.pressed { crate::alpha(t.primary, 0.14) } else { t.background })
+            .bg(if self.pressed {
+                crate::alpha(t.primary, 0.14)
+            } else {
+                t.background
+            })
             .text_color(fg);
         if let Some(icon) = self.icon {
             el = el.child(Icon::new(icon).size(px(14.)).color(fg));
@@ -514,7 +586,12 @@ pub struct Badge {
 
 impl Badge {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), variant: BadgeVariant::Default, icon: None, spinner: None }
+        Self {
+            label: label.into(),
+            variant: BadgeVariant::Default,
+            icon: None,
+            spinner: None,
+        }
     }
 
     pub fn variant(mut self, variant: BadgeVariant) -> Self {
@@ -573,7 +650,11 @@ pub struct CardHeader {
 
 impl CardHeader {
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), description: None, small: false }
+        Self {
+            title: title.into(),
+            description: None,
+            small: false,
+        }
     }
 
     pub fn description(mut self, desc: impl Into<SharedString>) -> Self {
@@ -590,19 +671,20 @@ impl CardHeader {
 impl RenderOnce for CardHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let mut el = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(if self.small { px(12.5) } else { px(14.) })
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.card_foreground)
-                    .child(self.title),
-            );
+        let mut el = div().flex().flex_col().gap(px(2.)).child(
+            div()
+                .text_size(if self.small { px(12.5) } else { px(14.) })
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.card_foreground)
+                .child(self.title),
+        );
         if let Some(desc) = self.description {
-            el = el.child(div().text_size(px(11.5)).text_color(t.muted_foreground).child(desc));
+            el = el.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(t.muted_foreground)
+                    .child(desc),
+            );
         }
         el
     }
@@ -617,7 +699,11 @@ pub struct Card {
 
 impl Card {
     pub fn new() -> Self {
-        Self { header: None, children: Vec::new(), small: false }
+        Self {
+            header: None,
+            children: Vec::new(),
+            small: false,
+        }
     }
 
     pub fn small(mut self) -> Self {
@@ -676,7 +762,11 @@ pub struct Empty {
 
 impl Empty {
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), description: None, icon: None }
+        Self {
+            title: title.into(),
+            description: None,
+            icon: None,
+        }
     }
 
     pub fn description(mut self, desc: impl Into<SharedString>) -> Self {
@@ -704,9 +794,19 @@ impl RenderOnce for Empty {
         if let Some(icon) = self.icon {
             el = el.child(Icon::new(icon).size(px(20.)).color(t.muted_foreground));
         }
-        el = el.child(div().text_size(px(13.)).text_color(t.foreground).child(self.title));
+        el = el.child(
+            div()
+                .text_size(px(13.))
+                .text_color(t.foreground)
+                .child(self.title),
+        );
         if let Some(desc) = self.description {
-            el = el.child(div().text_size(px(12.)).text_color(t.muted_foreground).child(desc));
+            el = el.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted_foreground)
+                    .child(desc),
+            );
         }
         el
     }
@@ -721,7 +821,11 @@ pub struct Alert {
 
 impl Alert {
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), description: None, destructive: false }
+        Self {
+            title: title.into(),
+            description: None,
+            destructive: false,
+        }
     }
 
     pub fn description(mut self, desc: impl Into<SharedString>) -> Self {
@@ -738,8 +842,16 @@ impl Alert {
 impl RenderOnce for Alert {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let border = if self.destructive { t.destructive } else { t.border };
-        let fg = if self.destructive { t.destructive } else { t.foreground };
+        let border = if self.destructive {
+            t.destructive
+        } else {
+            t.border
+        };
+        let fg = if self.destructive {
+            t.destructive
+        } else {
+            t.foreground
+        };
         let mut el = div()
             .flex()
             .flex_col()
@@ -748,10 +860,25 @@ impl RenderOnce for Alert {
             .rounded(px(8.))
             .border_1()
             .border_color(border)
-            .bg(if self.destructive { crate::alpha(t.destructive, 0.08) } else { t.card })
-            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(fg).child(self.title));
+            .bg(if self.destructive {
+                crate::alpha(t.destructive, 0.08)
+            } else {
+                t.card
+            })
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(self.title),
+            );
         if let Some(desc) = self.description {
-            el = el.child(div().text_size(px(12.)).text_color(t.muted_foreground).child(desc));
+            el = el.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted_foreground)
+                    .child(desc),
+            );
         }
         el
     }
@@ -770,7 +897,11 @@ pub struct Field {
 
 impl Field {
     pub fn new() -> Self {
-        Self { label: None, description: None, control: None }
+        Self {
+            label: None,
+            description: None,
+            control: None,
+        }
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -800,13 +931,24 @@ impl RenderOnce for Field {
         let t = crate::Theme::of(cx);
         let mut el = div().flex().flex_col().gap(px(4.));
         if let Some(label) = self.label {
-            el = el.child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(label));
+            el = el.child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.foreground)
+                    .child(label),
+            );
         }
         if let Some(control) = self.control {
             el = el.child(control);
         }
         if let Some(desc) = self.description {
-            el = el.child(div().text_size(px(11.5)).text_color(t.muted_foreground).child(desc));
+            el = el.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(t.muted_foreground)
+                    .child(desc),
+            );
         }
         el
     }
@@ -820,7 +962,10 @@ pub struct FieldGroup {
 
 impl FieldGroup {
     pub fn new() -> Self {
-        Self { gap_px: px(12.), children: Vec::new() }
+        Self {
+            gap_px: px(12.),
+            children: Vec::new(),
+        }
     }
 
     pub fn gap(mut self, gap: f32) -> Self {
@@ -842,7 +987,11 @@ impl Default for FieldGroup {
 
 impl RenderOnce for FieldGroup {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().flex().flex_col().gap(self.gap_px).children(self.children)
+        div()
+            .flex()
+            .flex_col()
+            .gap(self.gap_px)
+            .children(self.children)
     }
 }
 
@@ -859,7 +1008,15 @@ pub struct Dialog {
 
 impl Dialog {
     pub fn new(id: impl Into<ElementId>, open: bool) -> Self {
-        Self { id: id.into(), open, width_px: px(460.), title: None, description: None, body: None, footer: Vec::new() }
+        Self {
+            id: id.into(),
+            open,
+            width_px: px(460.),
+            title: None,
+            description: None,
+            body: None,
+            footer: Vec::new(),
+        }
     }
 
     pub fn width(mut self, w: Pixels) -> Self {
@@ -914,10 +1071,21 @@ impl RenderOnce for Dialog {
             .border_1()
             .border_color(t.border);
         if let Some(title) = self.title {
-            card = card.child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(t.card_foreground).child(title));
+            card = card.child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.card_foreground)
+                    .child(title),
+            );
         }
         if let Some(desc) = self.description {
-            card = card.child(div().text_size(px(12.5)).text_color(t.muted_foreground).child(desc));
+            card = card.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(t.muted_foreground)
+                    .child(desc),
+            );
         }
         if let Some(body) = self.body {
             card = card.child(body);
@@ -957,7 +1125,13 @@ pub struct AlertDialog {
 
 impl AlertDialog {
     pub fn new(id: impl Into<ElementId>, open: bool) -> Self {
-        Self { id: id.into(), open, title: None, description: None, actions: Vec::new() }
+        Self {
+            id: id.into(),
+            open,
+            title: None,
+            description: None,
+            actions: Vec::new(),
+        }
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
@@ -1003,13 +1177,30 @@ impl RenderOnce for AlertDialog {
             .border_1()
             .border_color(t.border);
         if let Some(title) = self.title {
-            card = card.child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(t.card_foreground).child(title));
+            card = card.child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.card_foreground)
+                    .child(title),
+            );
         }
         if let Some(desc) = self.description {
-            card = card.child(div().text_size(px(12.5)).text_color(t.muted_foreground).child(desc));
+            card = card.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(t.muted_foreground)
+                    .child(desc),
+            );
         }
         if !self.actions.is_empty() {
-            card = card.child(div().flex().justify_end().gap(px(8.)).children(self.actions));
+            card = card.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .children(self.actions),
+            );
         }
         div()
             .id(self.id)
@@ -1034,12 +1225,22 @@ pub struct Slider {
     value: f32,
     min: f32,
     max: f32,
+    step: f32,
+    disabled: bool,
     on_change: Option<Rc<dyn Fn(f32, &mut Window, &mut App)>>,
 }
 
 impl Slider {
     pub fn new(id: impl Into<ElementId>, value: f32) -> Self {
-        Self { id: id.into(), value, min: 0.0, max: 1.0, on_change: None }
+        Self {
+            id: id.into(),
+            value,
+            min: 0.0,
+            max: 1.0,
+            step: 0.0,
+            disabled: false,
+            on_change: None,
+        }
     }
 
     pub fn min(mut self, min: f32) -> Self {
@@ -1052,11 +1253,13 @@ impl Slider {
         self
     }
 
-    pub fn step(self, _step: f32) -> Self {
+    pub fn step(mut self, step: f32) -> Self {
+        self.step = step;
         self
     }
 
-    pub fn disabled(self, _disabled: bool) -> Self {
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -1067,16 +1270,32 @@ impl Slider {
 }
 
 impl RenderOnce for Slider {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
         let span = (self.max - self.min).max(0.0001);
         let frac = ((self.value - self.min) / span).clamp(0.0, 1.0);
-        div()
+        let bounds_state = window.use_keyed_state(crate::key(&self.id, "bounds"), cx, |_, _| {
+            gpui::Bounds::<Pixels>::default()
+        });
+        let bounds_for_canvas = bounds_state.clone();
+        let measure = gpui::canvas(
+            move |bounds, _window, cx| {
+                bounds_for_canvas.update(cx, |b, _| *b = bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        let mut el = div()
             .id(self.id)
+            .relative()
             .flex()
             .items_center()
             .w_full()
             .h(px(18.))
+            .when(!self.disabled, |d| d.cursor_pointer())
+            .when(self.disabled, |d| d.opacity(0.5))
+            .child(measure)
             .child(
                 div()
                     .relative()
@@ -1084,8 +1303,30 @@ impl RenderOnce for Slider {
                     .h(px(4.))
                     .rounded(px(2.))
                     .bg(t.muted)
-                    .child(div().h_full().w(gpui::relative(frac)).rounded(px(2.)).bg(t.primary)),
-            )
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(frac))
+                            .rounded(px(2.))
+                            .bg(t.primary),
+                    ),
+            );
+        if !self.disabled
+            && let Some(cb) = self.on_change
+        {
+            let (min, max, step) = (self.min, self.max, self.step);
+            el = el.on_mouse_down(gpui::MouseButton::Left, move |ev, window, cx| {
+                let b = *bounds_state.read(cx);
+                let w = f32::from(b.size.width).max(1.0);
+                let rel = ((f32::from(ev.position.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+                let mut val = min + rel * (max - min);
+                if step > 0.0 {
+                    val = (val / step).round() * step;
+                }
+                cb(val.clamp(min, max), window, cx);
+            });
+        }
+        el
     }
 }
 
@@ -1098,7 +1339,11 @@ pub struct Switch {
 
 impl Switch {
     pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
-        Self { id: id.into(), checked, on_change: None }
+        Self {
+            id: id.into(),
+            checked,
+            on_change: None,
+        }
     }
 
     pub fn on_change(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -1140,7 +1385,11 @@ pub struct Tabs {
 }
 
 impl Tabs {
-    pub fn new(id: impl Into<ElementId>, items: impl IntoIterator<Item = impl Into<SharedString>>, selected: usize) -> Self {
+    pub fn new(
+        id: impl Into<ElementId>,
+        items: impl IntoIterator<Item = impl Into<SharedString>>,
+        selected: usize,
+    ) -> Self {
         Self {
             id: id.into(),
             items: items.into_iter().map(Into::into).collect(),
@@ -1177,8 +1426,16 @@ impl RenderOnce for Tabs {
                 .rounded(px(5.))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .bg(if active { t.background } else { crate::alpha(t.background, 0.) })
-                .text_color(if active { t.foreground } else { t.muted_foreground })
+                .bg(if active {
+                    t.background
+                } else {
+                    crate::alpha(t.background, 0.)
+                })
+                .text_color(if active {
+                    t.foreground
+                } else {
+                    t.muted_foreground
+                })
                 .child(label);
             if let Some(cb) = cb {
                 tab = tab.on_click(move |_, window, cx| cb(i, window, cx));
@@ -1201,7 +1458,10 @@ pub struct Table {
 
 impl Table {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), children: Vec::new() }
+        Self {
+            id: id.into(),
+            children: Vec::new(),
+        }
     }
 
     pub fn header(mut self, header: TableHeader) -> Self {
@@ -1227,7 +1487,12 @@ impl Table {
 
 impl RenderOnce for Table {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().id(self.id).flex().flex_col().w_full().children(self.children)
+        div()
+            .id(self.id)
+            .flex()
+            .flex_col()
+            .w_full()
+            .children(self.children)
     }
 }
 
@@ -1238,7 +1503,9 @@ pub struct TableHeader {
 
 impl TableHeader {
     pub fn new() -> Self {
-        Self { children: Vec::new() }
+        Self {
+            children: Vec::new(),
+        }
     }
 
     pub fn row(mut self, row: TableRow) -> Self {
@@ -1271,7 +1538,9 @@ pub struct TableBody {
 
 impl TableBody {
     pub fn new() -> Self {
-        Self { children: Vec::new() }
+        Self {
+            children: Vec::new(),
+        }
     }
 
     pub fn row(mut self, row: TableRow) -> Self {
@@ -1304,7 +1573,9 @@ pub struct TableFooter {
 
 impl TableFooter {
     pub fn new() -> Self {
-        Self { children: Vec::new() }
+        Self {
+            children: Vec::new(),
+        }
     }
 
     pub fn row(mut self, row: TableRow) -> Self {
@@ -1338,7 +1609,10 @@ pub struct TableRow {
 
 impl TableRow {
     pub fn new() -> Self {
-        Self { children: Vec::new(), on_click: None }
+        Self {
+            children: Vec::new(),
+            on_click: None,
+        }
     }
 
     pub fn children<I>(mut self, items: I) -> Self
@@ -1346,7 +1620,8 @@ impl TableRow {
         I: IntoIterator,
         I::Item: IntoElement,
     {
-        self.children.extend(items.into_iter().map(IntoElement::into_any_element));
+        self.children
+            .extend(items.into_iter().map(IntoElement::into_any_element));
         self
     }
 
@@ -1380,9 +1655,11 @@ impl RenderOnce for TableRow {
             .gap(px(8.))
             .children(self.children);
         if let Some(cb) = self.on_click {
-            d = d.cursor_pointer().on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                cb(&ClickEvent::default(), window, cx);
-            });
+            d = d
+                .cursor_pointer()
+                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                    cb(&ClickEvent::default(), window, cx);
+                });
         }
         d
     }
@@ -1396,7 +1673,10 @@ pub struct TableHead {
 
 impl TableHead {
     pub fn new(content: impl IntoElement) -> Self {
-        Self { content: content.into_any_element(), align_right: false }
+        Self {
+            content: content.into_any_element(),
+            align_right: false,
+        }
     }
 
     pub fn right(mut self) -> Self {
@@ -1432,7 +1712,11 @@ pub struct TableCell {
 
 impl TableCell {
     pub fn new(content: impl IntoElement) -> Self {
-        Self { content: content.into_any_element(), align_right: false, span_cols: 1 }
+        Self {
+            content: content.into_any_element(),
+            align_right: false,
+            span_cols: 1,
+        }
     }
 
     pub fn right(mut self) -> Self {
@@ -1448,7 +1732,13 @@ impl TableCell {
 
 impl RenderOnce for TableCell {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut d = div().flex().flex_1().min_w_0().overflow_hidden().text_size(px(12.)).child(self.content);
+        let mut d = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(px(12.))
+            .child(self.content);
         if self.align_right {
             d = d.justify_end();
         }
@@ -1470,7 +1760,12 @@ pub struct ScrollArea {
 
 impl ScrollArea {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), height: None, horizontal_scroll: false, children: Vec::new() }
+        Self {
+            id: id.into(),
+            height: None,
+            horizontal_scroll: false,
+            children: Vec::new(),
+        }
     }
 
     pub fn h(mut self, h: Pixels) -> Self {
@@ -1520,11 +1815,21 @@ pub struct ResizablePanelGroup {
 
 impl ResizablePanelGroup {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), vertical_layout: false, full: false, children: Vec::new() }
+        Self {
+            id: id.into(),
+            vertical_layout: false,
+            full: false,
+            children: Vec::new(),
+        }
     }
 
     pub fn vertical(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), vertical_layout: true, full: false, children: Vec::new() }
+        Self {
+            id: id.into(),
+            vertical_layout: true,
+            full: false,
+            children: Vec::new(),
+        }
     }
 
     pub fn size_full(mut self) -> Self {
@@ -1569,7 +1874,10 @@ pub struct ResizablePanel {
 
 impl ResizablePanel {
     pub fn new() -> Self {
-        Self { children: Vec::new(), default_pct: 50.0 }
+        Self {
+            children: Vec::new(),
+            default_pct: 50.0,
+        }
     }
 
     pub fn default_size(mut self, pct: f32) -> Self {
@@ -1595,7 +1903,13 @@ impl Default for ResizablePanel {
 
 impl RenderOnce for ResizablePanel {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().flex().flex_col().flex_1().min_w_0().min_h_0().children(self.children)
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .children(self.children)
     }
 }
 
@@ -1633,7 +1947,9 @@ pub struct MessageScrollerHandle {
 
 impl MessageScrollerHandle {
     pub fn new() -> Self {
-        Self { scroll: gpui::ScrollHandle::new() }
+        Self {
+            scroll: gpui::ScrollHandle::new(),
+        }
     }
 
     pub fn scrollable(&self) -> ScrollableState {
@@ -1653,7 +1969,10 @@ pub struct MessageScrollerItem {
 
 impl MessageScrollerItem {
     pub fn new(content: impl IntoElement) -> Self {
-        Self { content: content.into_any_element(), message_id: None }
+        Self {
+            content: content.into_any_element(),
+            message_id: None,
+        }
     }
 
     pub fn message_id(mut self, id: impl Into<String>) -> Self {
@@ -1664,7 +1983,12 @@ impl MessageScrollerItem {
 
 impl RenderOnce for MessageScrollerItem {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().w_full().child(self.content)
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .child(self.content)
     }
 }
 
@@ -1677,7 +2001,11 @@ pub struct MessageScroller {
 
 impl MessageScroller {
     pub fn new(id: impl Into<ElementId>, handle: &MessageScrollerHandle) -> Self {
-        Self { id: id.into(), handle: handle.scroll.clone(), items: Vec::new() }
+        Self {
+            id: id.into(),
+            handle: handle.scroll.clone(),
+            items: Vec::new(),
+        }
     }
 
     pub fn auto_scroll(self, _auto: bool) -> Self {
@@ -1718,6 +2046,7 @@ impl RenderOnce for MessageScroller {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
+            .overflow_x_hidden()
             .children(self.items)
     }
 }
@@ -1762,11 +2091,25 @@ pub struct MenuItem {
 
 impl MenuItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), icon: None, shortcut: None, checked: false, destructive: false, on_select: None }
+        Self {
+            label: label.into(),
+            icon: None,
+            shortcut: None,
+            checked: false,
+            destructive: false,
+            on_select: None,
+        }
     }
 
     pub fn radio(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), icon: None, shortcut: None, checked: false, destructive: false, on_select: None }
+        Self {
+            label: label.into(),
+            icon: None,
+            shortcut: None,
+            checked: false,
+            destructive: false,
+            on_select: None,
+        }
     }
 
     pub fn icon(mut self, icon: impl AsRef<str>) -> Self {
@@ -1793,7 +2136,11 @@ impl MenuItem {
 impl RenderOnce for MenuItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
-        let fg = if self.destructive { t.destructive } else { t.popover_foreground };
+        let fg = if self.destructive {
+            t.destructive
+        } else {
+            t.popover_foreground
+        };
         let mut d = div()
             .flex()
             .items_center()
@@ -1812,7 +2159,12 @@ impl RenderOnce for MenuItem {
         }
         d = d.child(div().flex_1().child(self.label));
         if let Some(sc) = self.shortcut {
-            d = d.child(div().text_size(px(11.)).text_color(t.muted_foreground).child(sc));
+            d = d.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(t.muted_foreground)
+                    .child(sc),
+            );
         }
         if let Some(cb) = self.on_select {
             d.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| cb(window, cx))
@@ -1830,7 +2182,10 @@ pub struct MenuContent {
 
 impl MenuContent {
     pub fn new() -> Self {
-        Self { width_px: px(160.), items: Vec::new() }
+        Self {
+            width_px: px(160.),
+            items: Vec::new(),
+        }
     }
 
     pub fn width(mut self, w: Pixels) -> Self {
@@ -1843,7 +2198,14 @@ impl MenuContent {
     }
 
     pub fn label(mut self, text: impl Into<SharedString>) -> Self {
-        self.items.push(div().px(px(10.)).py(px(4.)).text_size(px(11.)).child(text.into()).into_any_element());
+        self.items.push(
+            div()
+                .px(px(10.))
+                .py(px(4.))
+                .text_size(px(11.))
+                .child(text.into())
+                .into_any_element(),
+        );
         self
     }
 
@@ -1869,7 +2231,8 @@ impl MenuContent {
     }
 
     pub fn separator(mut self) -> Self {
-        self.items.push(div().h(px(1.)).my(px(4.)).into_any_element());
+        self.items
+            .push(div().h(px(1.)).my(px(4.)).into_any_element());
         self
     }
 }
@@ -1900,13 +2263,18 @@ impl RenderOnce for MenuContent {
 pub struct DropdownMenu {
     id: ElementId,
     trigger: Option<AnyElement>,
-    _menu: MenuContent,
+    menu: MenuContent,
     _align: MenuAlign,
 }
 
 impl DropdownMenu {
     pub fn new(id: impl Into<ElementId>, menu: MenuContent) -> Self {
-        Self { id: id.into(), trigger: None, _menu: menu, _align: MenuAlign::Start }
+        Self {
+            id: id.into(),
+            trigger: None,
+            menu,
+            _align: MenuAlign::Start,
+        }
     }
 
     pub fn align(mut self, align: MenuAlign) -> Self {
@@ -1921,22 +2289,54 @@ impl DropdownMenu {
 }
 
 impl RenderOnce for DropdownMenu {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().id(self.id).flex().children(self.trigger)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open_state = window.use_keyed_state(crate::key(&self.id, "open"), cx, |_, _| false);
+        let is_open = *open_state.read(cx);
+        let toggle = open_state.clone();
+        let close = open_state.clone();
+        let mut root = div()
+            .id(self.id)
+            .relative()
+            .flex()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                toggle.update(cx, |o, _| *o = !*o);
+            })
+            .children(self.trigger);
+        if is_open {
+            root = root.child(
+                gpui::deferred(
+                    gpui::anchored().snap_to_window().child(
+                        div()
+                            .mt(px(4.))
+                            .on_mouse_down_out(move |_, _, cx| {
+                                close.update(cx, |o, _| *o = false);
+                            })
+                            .child(self.menu),
+                    ),
+                )
+                .with_priority(10),
+            );
+        }
+        root
     }
 }
 
 #[derive(IntoElement)]
 pub struct ContextMenu {
     id: ElementId,
-    _menu: MenuContent,
+    menu: MenuContent,
     children: Vec<AnyElement>,
     full: bool,
 }
 
 impl ContextMenu {
     pub fn new(id: impl Into<ElementId>, menu: MenuContent) -> Self {
-        Self { id: id.into(), _menu: menu, children: Vec::new(), full: false }
+        Self {
+            id: id.into(),
+            menu,
+            children: Vec::new(),
+            full: false,
+        }
     }
 
     pub fn size_full(mut self) -> Self {
@@ -1951,36 +2351,64 @@ impl ContextMenu {
 }
 
 impl RenderOnce for ContextMenu {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut d = div().id(self.id).flex().flex_col();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pos_state = window.use_keyed_state(crate::key(&self.id, "pos"), cx, |_, _| {
+            Option::<gpui::Point<Pixels>>::None
+        });
+        let pos = *pos_state.read(cx);
+        let open_pos = pos_state.clone();
+        let close_pos = pos_state.clone();
+        let mut d = div().id(self.id).flex().flex_col().on_mouse_down(
+            gpui::MouseButton::Right,
+            move |ev, _, cx| {
+                open_pos.update(cx, |p, _| *p = Some(ev.position));
+            },
+        );
         if self.full {
             d = d.size_full();
         }
-        d.children(self.children)
+        d = d.children(self.children);
+        if let Some(at) = pos {
+            d = d.child(
+                gpui::deferred(
+                    gpui::anchored().position(at).snap_to_window().child(
+                        div()
+                            .on_mouse_down_out(move |_, _, cx| {
+                                close_pos.update(cx, |p, _| *p = None);
+                            })
+                            .child(self.menu),
+                    ),
+                )
+                .with_priority(10),
+            );
+        }
+        d
     }
 }
 
 #[derive(IntoElement)]
 pub struct Popover {
     id: ElementId,
-    _open: bool,
+    open: bool,
     trigger: Option<AnyElement>,
-    _content: Option<AnyElement>,
+    content: Option<AnyElement>,
     _side: OverlaySide,
     _align: OverlayAlign,
-    _width: Option<Pixels>,
+    width: Option<Pixels>,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl Popover {
     pub fn new(id: impl Into<ElementId>, open: bool) -> Self {
         Self {
             id: id.into(),
-            _open: open,
+            open,
             trigger: None,
-            _content: None,
+            content: None,
             _side: OverlaySide::Bottom,
             _align: OverlayAlign::Start,
-            _width: None,
+            width: None,
+            on_close: None,
         }
     }
 
@@ -1989,7 +2417,8 @@ impl Popover {
         self
     }
 
-    pub fn on_close(self, _f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
         self
     }
 
@@ -2004,23 +2433,45 @@ impl Popover {
     }
 
     pub fn width(mut self, width: Pixels) -> Self {
-        self._width = Some(width);
+        self.width = Some(width);
         self
     }
 
     pub fn content(mut self, content: impl IntoElement) -> Self {
-        self._content = Some(content.into_any_element());
+        self.content = Some(content.into_any_element());
         self
     }
 
     pub fn child(mut self, content: impl IntoElement) -> Self {
-        self._content = Some(content.into_any_element());
+        self.content = Some(content.into_any_element());
         self
     }
 }
 
 impl RenderOnce for Popover {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().id(self.id).flex().children(self.trigger)
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = crate::Theme::of(cx);
+        let mut d = div().id(self.id).relative().flex().children(self.trigger);
+        if self.open
+            && let Some(body) = self.content
+        {
+            let mut panel = div()
+                .mt(px(4.))
+                .rounded(px(10.))
+                .bg(t.popover)
+                .border_1()
+                .border_color(t.border)
+                .child(body);
+            if let Some(w) = self.width {
+                panel = panel.w(w);
+            }
+            if let Some(on_close) = self.on_close {
+                panel = panel.on_mouse_down_out(move |_, window, cx| on_close(window, cx));
+            }
+            d = d.child(
+                gpui::deferred(gpui::anchored().snap_to_window().child(panel)).with_priority(10),
+            );
+        }
+        d
     }
 }

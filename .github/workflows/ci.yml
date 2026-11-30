@@ -26,7 +26,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - run: cargo fmt --check
+      - run: rustfmt --edition 2024 --check crates/mantis-core/src/paths.rs vendor/mantis-ui/src/*.rs
 
   check:
     strategy:

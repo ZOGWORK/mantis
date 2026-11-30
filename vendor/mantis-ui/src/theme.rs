@@ -105,7 +105,9 @@ impl Theme {
     }
 
     pub fn of(cx: &App) -> Theme {
-        cx.try_global::<Theme>().copied().unwrap_or_else(Theme::dark)
+        cx.try_global::<Theme>()
+            .copied()
+            .unwrap_or_else(Theme::dark)
     }
 
     pub fn radius_3xl(&self) -> gpui::Pixels {
@@ -149,12 +151,31 @@ pub fn alpha(mut c: Hsla, a: f32) -> Hsla {
 pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let t = t.clamp(0.0, 1.0);
     let inv = 1.0 - t;
-    hsla(
-        a.h * inv + b.h * t,
-        a.s * inv + b.s * t,
-        a.l * inv + b.l * t,
-        a.a * inv + b.a * t,
-    )
+    let ra = a.to_rgb();
+    let rb = b.to_rgb();
+    gpui::Rgba {
+        r: ra.r * inv + rb.r * t,
+        g: ra.g * inv + rb.g * t,
+        b: ra.b * inv + rb.b * t,
+        a: ra.a * inv + rb.a * t,
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mix_with_white_preserves_blue_hue() {
+        let blue = hsla(212. / 360., 0.92, 0.60, 1.0);
+        let mixed = mix(blue, gpui::white(), 0.22);
+        let rgb = mixed.to_rgb();
+        assert!(
+            rgb.b > rgb.r && rgb.b > rgb.g,
+            "expected blue-dominant RGB, got {rgb:?}"
+        );
+    }
 }
 
 pub fn blend(a: Hsla, b: Hsla, t: f32) -> Hsla {

@@ -235,7 +235,7 @@ fn page_pictures(bytes: &[u8], _stem: &Path) -> Result<Vec<Vec<u8>>> {
     for page in pdf.pages().iter() {
         let (w, h) = page.render_dimensions();
         let max_dim = w.max(h).max(1.0);
-        let scale = (1600.0 / max_dim).clamp(1.0, 16.0);
+        let scale = 1600.0 / max_dim;
         let pixmap = render(
             page,
             &cache,

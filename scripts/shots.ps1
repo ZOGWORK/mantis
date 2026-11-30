@@ -19,6 +19,9 @@ $OutFile = Join-Path $OutDir $Name
 $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;" + $env:PATH
 
 cargo build --release -p mantis-app
+if ($LASTEXITCODE -ne 0) {
+    throw "cargo build failed with exit code $LASTEXITCODE"
+}
 $Exe = Join-Path $RepoRoot "target\release\mantis.exe"
 if (-not (Test-Path $Exe)) {
     throw "mantis.exe not found at $Exe"
@@ -33,7 +36,11 @@ if ($Do) {
     Remove-Item Env:MANTIS_DO -ErrorAction SilentlyContinue
 }
 
+Remove-Item -Force $OutFile -ErrorAction SilentlyContinue
 & $Exe
+if ($LASTEXITCODE -ne 0) {
+    throw "mantis.exe exited with code $LASTEXITCODE"
+}
 if (-not (Test-Path $OutFile)) {
     throw "Snapshot was not created at $OutFile"
 }

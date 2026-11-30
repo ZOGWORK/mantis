@@ -10,6 +10,10 @@ pub struct Submitted(pub String);
 #[derive(Clone, Debug)]
 pub struct Changed(pub String);
 
+fn read_paste(cx: &mut gpui::App) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
 pub struct TextInput {
     pub placeholder: SharedString,
     pub value: String,
@@ -19,7 +23,11 @@ pub struct TextInput {
 }
 
 impl TextInput {
-    pub fn new(placeholder: impl Into<SharedString>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        placeholder: impl Into<SharedString>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             placeholder: placeholder.into(),
             value: String::new(),
@@ -53,6 +61,16 @@ impl TextInput {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        let paste =
+            (ks.modifiers.control || ks.modifiers.platform) && ks.key.eq_ignore_ascii_case("v");
+        if paste {
+            if let Some(pasted) = read_paste(cx) {
+                self.value.push_str(&pasted.replace(['\r', '\n'], ""));
+                cx.emit(Changed(self.value.clone()));
+                cx.notify();
+            }
+            return;
+        }
         if ks.key == "enter" {
             cx.emit(Submitted(self.value.clone()));
             return;
@@ -64,7 +82,9 @@ impl TextInput {
             }
             return;
         }
-        if !ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt
+        if !ks.modifiers.control
+            && !ks.modifiers.platform
+            && !ks.modifiers.alt
             && let Some(ch) = &ks.key_char
         {
             self.value.push_str(ch);
@@ -94,7 +114,11 @@ impl Render for TextInput {
         } else {
             self.value.clone().into()
         };
-        let color = if self.value.is_empty() { t.muted_foreground } else { t.foreground };
+        let color = if self.value.is_empty() {
+            t.muted_foreground
+        } else {
+            t.foreground
+        };
         let mut el = div()
             .track_focus(&self.focus)
             .w_full()
@@ -103,9 +127,12 @@ impl Render for TextInput {
             .items_center()
             .text_size(px(13.))
             .text_color(color)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, _cx| {
-                this.focus.focus(window);
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, _cx| {
+                    this.focus.focus(window);
+                }),
+            )
             .on_key_down(cx.listener(Self::on_key_down))
             .child(display);
         if !self.bare {
@@ -132,7 +159,11 @@ pub struct Textarea {
 }
 
 impl Textarea {
-    pub fn new(placeholder: impl Into<SharedString>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        placeholder: impl Into<SharedString>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             placeholder: placeholder.into(),
             value: String::new(),
@@ -168,6 +199,16 @@ impl Textarea {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        let paste =
+            (ks.modifiers.control || ks.modifiers.platform) && ks.key.eq_ignore_ascii_case("v");
+        if paste {
+            if let Some(pasted) = read_paste(cx) {
+                self.value.push_str(&pasted.replace("\r\n", "\n"));
+                cx.emit(Changed(self.value.clone()));
+                cx.notify();
+            }
+            return;
+        }
         if ks.key == "enter" {
             if self.submit_on_enter && !ks.modifiers.shift {
                 cx.emit(Submitted(self.value.clone()));
@@ -185,7 +226,9 @@ impl Textarea {
             }
             return;
         }
-        if !ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt
+        if !ks.modifiers.control
+            && !ks.modifiers.platform
+            && !ks.modifiers.alt
             && let Some(ch) = &ks.key_char
         {
             self.value.push_str(ch);
@@ -213,7 +256,11 @@ impl Render for Textarea {
         } else {
             self.value.clone().into()
         };
-        let color = if self.value.is_empty() { t.muted_foreground } else { t.foreground };
+        let color = if self.value.is_empty() {
+            t.muted_foreground
+        } else {
+            t.foreground
+        };
         let mut el = div()
             .track_focus(&self.focus)
             .w_full()
@@ -222,9 +269,12 @@ impl Render for Textarea {
             .items_start()
             .text_size(px(13.))
             .text_color(color)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, _cx| {
-                this.focus.focus(window);
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, _cx| {
+                    this.focus.focus(window);
+                }),
+            )
             .on_key_down(cx.listener(Self::on_key_down))
             .child(display);
         if let Some(max_h) = self.max_height {
