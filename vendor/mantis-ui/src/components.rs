@@ -1815,6 +1815,7 @@ pub struct ScrollArea {
     id: ElementId,
     height: Option<Pixels>,
     horizontal_scroll: bool,
+    full: bool,
     children: Vec<AnyElement>,
 }
 
@@ -1824,6 +1825,7 @@ impl ScrollArea {
             id: id.into(),
             height: None,
             horizontal_scroll: false,
+            full: false,
             children: Vec::new(),
         }
     }
@@ -1838,7 +1840,8 @@ impl ScrollArea {
         self
     }
 
-    pub fn size_full(self) -> Self {
+    pub fn size_full(mut self) -> Self {
+        self.full = true;
         self
     }
 
@@ -1856,7 +1859,9 @@ impl RenderOnce for ScrollArea {
         } else {
             d = d.overflow_y_scroll();
         }
-        if let Some(h) = self.height {
+        if self.full {
+            d = d.size_full().min_h_0();
+        } else if let Some(h) = self.height {
             d = d.h(h);
         } else {
             d = d.flex_1().min_h_0();

@@ -150,6 +150,16 @@ fn advance_chars_in_slice(slice: &str, char_count: usize) -> usize {
         .map_or(slice.len(), |(idx, _)| idx)
 }
 
+struct EditOp {
+    offset: usize,
+    removed: String,
+    inserted: String,
+    prev_anchor: usize,
+    prev_cursor: usize,
+    next_anchor: usize,
+    next_cursor: usize,
+}
+
 struct EditState {
     cursor: usize,
     anchor: usize,
@@ -158,8 +168,8 @@ struct EditState {
     metrics: Rc<RefCell<(Pixels, Pixels, Font)>>,
     dragging: bool,
     single_line: bool,
-    undo_stack: Vec<(String, usize, usize)>,
-    redo_stack: Vec<(String, usize, usize)>,
+    undo_stack: Vec<EditOp>,
+    redo_stack: Vec<EditOp>,
 }
 
 impl EditState {
@@ -185,38 +195,84 @@ impl EditState {
         self.redo_stack.clear();
     }
 
-    fn push_undo(&mut self, value: &str) {
-        if self.undo_stack.len() >= 200 {
-            self.undo_stack.remove(0);
-        }
-        self.undo_stack
-            .push((value.to_string(), self.anchor, self.cursor));
+    fn reset_to_start(&mut self) {
+        self.cursor = 0;
+        self.anchor = 0;
+        self.marked = None;
+        self.undo_stack.clear();
         self.redo_stack.clear();
     }
 
+    fn record_edit(
+        &mut self,
+        offset: usize,
+        removed: String,
+        inserted: String,
+        prev_anchor: usize,
+        prev_cursor: usize,
+    ) {
+        if self.undo_stack.len() >= 200 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(EditOp {
+            offset,
+            removed,
+            inserted,
+            prev_anchor,
+            prev_cursor,
+            next_anchor: self.anchor,
+            next_cursor: self.cursor,
+        });
+        self.redo_stack.clear();
+    }
+
+    fn apply_range(
+        &mut self,
+        value: &mut String,
+        range: Range<usize>,
+        text: &str,
+        record_undo: bool,
+    ) {
+        let prev_anchor = self.anchor;
+        let prev_cursor = self.cursor;
+        let start = range.start;
+        let removed = if record_undo {
+            value[range.clone()].to_string()
+        } else {
+            String::new()
+        };
+        value.replace_range(range, text);
+        self.cursor = start + text.len();
+        self.anchor = self.cursor;
+        self.marked = None;
+        if record_undo {
+            self.record_edit(start, removed, text.to_string(), prev_anchor, prev_cursor);
+        }
+    }
+
     fn undo(&mut self, value: &mut String) -> bool {
-        let Some((prev, a, c)) = self.undo_stack.pop() else {
+        let Some(op) = self.undo_stack.pop() else {
             return false;
         };
-        self.redo_stack
-            .push((value.clone(), self.anchor, self.cursor));
-        *value = prev;
-        self.anchor = a.min(value.len());
-        self.cursor = c.min(value.len());
+        let end = (op.offset + op.inserted.len()).min(value.len());
+        value.replace_range(op.offset..end, &op.removed);
+        self.anchor = op.prev_anchor.min(value.len());
+        self.cursor = op.prev_cursor.min(value.len());
         self.marked = None;
+        self.redo_stack.push(op);
         true
     }
 
     fn redo(&mut self, value: &mut String) -> bool {
-        let Some((next, a, c)) = self.redo_stack.pop() else {
+        let Some(op) = self.redo_stack.pop() else {
             return false;
         };
-        self.undo_stack
-            .push((value.clone(), self.anchor, self.cursor));
-        *value = next;
-        self.anchor = a.min(value.len());
-        self.cursor = c.min(value.len());
+        let end = (op.offset + op.removed.len()).min(value.len());
+        value.replace_range(op.offset..end, &op.inserted);
+        self.anchor = op.next_anchor.min(value.len());
+        self.cursor = op.next_cursor.min(value.len());
         self.marked = None;
+        self.undo_stack.push(op);
         true
     }
 
@@ -245,13 +301,8 @@ impl EditState {
     }
 
     fn replace_selection(&mut self, value: &mut String, text: &str) {
-        self.push_undo(value);
         let r = self.selection_range(value.len());
-        let start = r.start;
-        value.replace_range(r, text);
-        self.cursor = start + text.len();
-        self.anchor = self.cursor;
-        self.marked = None;
+        self.apply_range(value, r, text, true);
     }
 
     fn backspace(&mut self, value: &mut String, word: bool) -> bool {
@@ -260,16 +311,12 @@ impl EditState {
             return true;
         }
         if self.cursor > 0 {
-            self.push_undo(value);
             let prev = if word {
                 prev_word_boundary(value, self.cursor)
             } else {
                 prev_char_boundary(value, self.cursor)
             };
-            value.drain(prev..self.cursor);
-            self.cursor = prev;
-            self.anchor = prev;
-            self.marked = None;
+            self.apply_range(value, prev..self.cursor, "", true);
             return true;
         }
         false
@@ -281,15 +328,12 @@ impl EditState {
             return true;
         }
         if self.cursor < value.len() {
-            self.push_undo(value);
             let next = if word {
                 next_word_boundary(value, self.cursor)
             } else {
                 next_char_boundary(value, self.cursor)
             };
-            value.drain(self.cursor..next);
-            self.anchor = self.cursor;
-            self.marked = None;
+            self.apply_range(value, self.cursor..next, "", true);
             return true;
         }
         false
@@ -458,23 +502,25 @@ impl EditState {
     }
 
     fn commit_text(&mut self, value: &mut String, range: Option<Range<usize>>, text: &str) {
-        if self.marked.is_none() {
-            self.push_undo(value);
-        }
         let clean = if self.single_line {
             text.replace("\r\n", " ").replace(['\r', '\n'], " ")
         } else {
             text.replace("\r\n", "\n")
         };
+        let was_marked = self.marked.take();
         let br = range
             .map(|r| utf16_range_to_byte_range(value, r))
-            .or_else(|| self.marked.take())
+            .or(was_marked.clone())
             .unwrap_or_else(|| self.selection_range(value.len()));
-        self.marked = None;
-        let start = br.start;
-        value.replace_range(br, &clean);
-        self.cursor = start + clean.len();
-        self.anchor = self.cursor;
+        self.apply_range(value, br.clone(), &clean, was_marked.is_none());
+        if let Some(m_range) = was_marked
+            && let Some(last) = self.undo_stack.last_mut()
+            && last.offset == m_range.start
+        {
+            last.inserted = clean;
+            last.next_anchor = self.anchor;
+            last.next_cursor = self.cursor;
+        }
     }
 
     fn mark_text(
@@ -484,9 +530,9 @@ impl EditState {
         new_text: &str,
         new_selected_range: Option<Range<usize>>,
     ) {
-        if self.marked.is_none() {
-            self.push_undo(value);
-        }
+        let is_initial = self.marked.is_none();
+        let prev_anchor = self.anchor;
+        let prev_cursor = self.cursor;
         let clean = if self.single_line {
             new_text.replace("\r\n", " ").replace(['\r', '\n'], " ")
         } else {
@@ -497,6 +543,11 @@ impl EditState {
             .or_else(|| self.marked.take())
             .unwrap_or_else(|| self.selection_range(value.len()));
         let start = br.start;
+        let removed = if is_initial {
+            value[br.clone()].to_string()
+        } else {
+            String::new()
+        };
         value.replace_range(br, &clean);
         self.marked = if clean.is_empty() {
             None
@@ -509,6 +560,13 @@ impl EditState {
         } else {
             self.cursor = start + clean.len();
             self.anchor = self.cursor;
+        }
+        if is_initial {
+            self.record_edit(start, removed, clean, prev_anchor, prev_cursor);
+        } else if let Some(last) = self.undo_stack.last_mut() {
+            last.inserted = clean;
+            last.next_anchor = self.anchor;
+            last.next_cursor = self.cursor;
         }
     }
 }
@@ -1077,8 +1135,12 @@ impl Textarea {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
-        self.buf.reset_to_end(&self.value);
-        self.scroll.scroll_to_bottom();
+        if self.max_height.is_some() {
+            self.buf.reset_to_end(&self.value);
+            self.scroll.scroll_to_bottom();
+        } else {
+            self.buf.reset_to_start();
+        }
         cx.notify();
     }
 
@@ -1396,6 +1458,10 @@ mod tests {
         buf.commit_text(&mut val, None, "你好");
         assert_eq!(val, "hello你好");
         assert_eq!(buf.marked_text_range(&val), None);
+        assert!(buf.undo(&mut val));
+        assert_eq!(val, "hello world");
+        assert!(buf.redo(&mut val));
+        assert_eq!(val, "hello你好");
     }
 
     #[test]
