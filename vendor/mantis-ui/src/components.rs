@@ -2162,12 +2162,14 @@ pub struct ScrollableState {
 #[derive(Clone, Default)]
 pub struct MessageScrollerHandle {
     scroll: gpui::ScrollHandle,
+    animate_pending: Rc<std::cell::Cell<bool>>,
 }
 
 impl MessageScrollerHandle {
     pub fn new() -> Self {
         Self {
             scroll: gpui::ScrollHandle::new(),
+            animate_pending: Rc::new(std::cell::Cell::new(false)),
         }
     }
 
@@ -2178,8 +2180,13 @@ impl MessageScrollerHandle {
         ScrollableState { end }
     }
 
-    pub fn scroll_to_end(&self, _animated: bool) {
-        self.scroll.scroll_to_bottom();
+    pub fn scroll_to_end(&self, animated: bool) {
+        if animated {
+            self.animate_pending.set(true);
+        } else {
+            self.animate_pending.set(false);
+            self.scroll.scroll_to_bottom();
+        }
     }
 }
 
@@ -2205,12 +2212,14 @@ impl MessageScrollerItem {
 
 impl RenderOnce for MessageScrollerItem {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .child(self.content)
+        let mut d = div().flex().flex_col().w_full().min_w_0();
+        if let Some(id) = self.message_id {
+            return d
+                .id(SharedString::from(id))
+                .child(self.content)
+                .into_any_element();
+        }
+        d.child(self.content).into_any_element()
     }
 }
 
@@ -2218,6 +2227,7 @@ impl RenderOnce for MessageScrollerItem {
 pub struct MessageScroller {
     id: ElementId,
     handle: gpui::ScrollHandle,
+    animate_pending: Rc<std::cell::Cell<bool>>,
     auto: bool,
     edge_threshold: Pixels,
     fade_edges: bool,
@@ -2231,6 +2241,7 @@ impl MessageScroller {
         Self {
             id: id.into(),
             handle: handle.scroll.clone(),
+            animate_pending: handle.animate_pending.clone(),
             auto: false,
             edge_threshold: px(64.),
             fade_edges: false,
@@ -2272,8 +2283,19 @@ impl MessageScroller {
 }
 
 impl RenderOnce for MessageScroller {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if self.auto {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.animate_pending.get() {
+            let max_y = f32::from(self.handle.max_offset().height);
+            let cur_y = -f32::from(self.handle.offset().y);
+            if max_y <= 0.0 || (max_y - cur_y).abs() <= 1.0 {
+                self.animate_pending.set(false);
+                self.handle.scroll_to_bottom();
+            } else {
+                let next_y = cur_y + (max_y - cur_y) * 0.35;
+                self.handle.set_offset(gpui::point(px(0.), px(-next_y)));
+                window.request_animation_frame();
+            }
+        } else if self.auto {
             let max_y = f32::from(self.handle.max_offset().height);
             let cur_y = -f32::from(self.handle.offset().y);
             let dist = (max_y - cur_y).max(0.0);
@@ -2350,7 +2372,6 @@ pub enum MenuAlign {
 pub enum OverlayAlign {
     #[default]
     Start,
-    Center,
     End,
 }
 

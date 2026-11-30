@@ -171,7 +171,10 @@ pub(crate) fn workdir() -> Result<PathBuf> {
     #[cfg(windows)]
     let has_base = mantis_core::paths::user_home().is_some()
         || std::env::var_os("LOCALAPPDATA").is_some_and(|v| !v.is_empty());
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let has_base = mantis_core::paths::user_home().is_some()
+        || std::env::var_os("XDG_DATA_HOME").is_some_and(|v| !v.is_empty());
+    #[cfg(not(any(windows, target_os = "linux")))]
     let has_base = mantis_core::paths::user_home().is_some();
     if !has_base {
         anyhow::bail!("no home directory");
@@ -482,7 +485,7 @@ impl Harness {
         if run.stopped {
             return Ok(run);
         }
-        let _ = err_done_rx.recv_timeout(Duration::from_millis(200));
+        let _ = err_done_rx.recv_timeout(Duration::from_secs(2));
         let said = format!(
             "{}\n{}",
             errors.lock().unwrap_or_else(|p| p.into_inner()),

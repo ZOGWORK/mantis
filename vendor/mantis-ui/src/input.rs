@@ -83,6 +83,10 @@ fn next_char_boundary(s: &str, pos: usize) -> usize {
     p
 }
 
+fn is_word_char(ch: char) -> bool {
+    !ch.is_whitespace() && !ch.is_ascii_punctuation()
+}
+
 fn prev_word_boundary(s: &str, pos: usize) -> usize {
     let mut p = pos.min(s.len());
     while p > 0 {
@@ -93,10 +97,16 @@ fn prev_word_boundary(s: &str, pos: usize) -> usize {
         }
         p = prev;
     }
+    if p == 0 {
+        return 0;
+    }
+    let first_prev = prev_char_boundary(s, p);
+    let target_is_word = is_word_char(s[first_prev..p].chars().next().unwrap_or(' '));
+    p = first_prev;
     while p > 0 {
         let prev = prev_char_boundary(s, p);
         let ch = s[prev..p].chars().next().unwrap_or(' ');
-        if ch.is_whitespace() || ch.is_ascii_punctuation() {
+        if is_word_char(ch) != target_is_word || ch.is_whitespace() {
             break;
         }
         p = prev;
@@ -106,13 +116,21 @@ fn prev_word_boundary(s: &str, pos: usize) -> usize {
 
 fn next_word_boundary(s: &str, pos: usize) -> usize {
     let mut p = pos.min(s.len());
-    while p < s.len() {
-        let next = next_char_boundary(s, p);
-        let ch = s[p..next].chars().next().unwrap_or(' ');
-        if ch.is_whitespace() || ch.is_ascii_punctuation() {
-            break;
+    if p < s.len() {
+        let first_next = next_char_boundary(s, p);
+        let first_ch = s[p..first_next].chars().next().unwrap_or(' ');
+        if !first_ch.is_whitespace() {
+            let target_is_word = is_word_char(first_ch);
+            p = first_next;
+            while p < s.len() {
+                let next = next_char_boundary(s, p);
+                let ch = s[p..next].chars().next().unwrap_or(' ');
+                if ch.is_whitespace() || is_word_char(ch) != target_is_word {
+                    break;
+                }
+                p = next;
+            }
         }
-        p = next;
     }
     while p < s.len() {
         let next = next_char_boundary(s, p);
@@ -438,7 +456,9 @@ impl EditState {
     }
 
     fn commit_text(&mut self, value: &mut String, range: Option<Range<usize>>, text: &str) {
-        self.push_undo(value);
+        if self.marked.is_none() {
+            self.push_undo(value);
+        }
         let clean = if self.single_line {
             text.replace("\r\n", " ").replace(['\r', '\n'], " ")
         } else {
@@ -462,6 +482,9 @@ impl EditState {
         new_text: &str,
         new_selected_range: Option<Range<usize>>,
     ) {
+        if self.marked.is_none() {
+            self.push_undo(value);
+        }
         let clean = if self.single_line {
             new_text.replace("\r\n", " ").replace(['\r', '\n'], " ")
         } else {
