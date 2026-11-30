@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, AnyView, App, AppContext, ClickEvent, ElementId, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
+    Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext, ClickEvent, ElementId,
+    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 use std::rc::Rc;
 
@@ -646,8 +646,16 @@ impl RenderOnce for Badge {
             .text_color(fg);
         if let Some(icon) = self.icon {
             el = el.child(Icon::new(icon).size(px(11.)).color(fg));
-        } else if self.spinner.is_some() {
-            el = el.child(div().size(px(6.)).rounded(px(3.)).bg(fg));
+        } else if let Some(sid) = self.spinner {
+            let dot = div().size(px(6.)).rounded(px(3.)).bg(fg).with_animation(
+                sid,
+                Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |d, delta| {
+                    let pulse = 0.35 + 0.65 * (1.0 - (delta * 2.0 - 1.0).abs());
+                    d.opacity(pulse)
+                },
+            );
+            el = el.child(dot);
         }
         el.child(self.label)
     }
@@ -1340,26 +1348,18 @@ impl RenderOnce for Slider {
             let drag_out = drag_state;
             let bounds_move = bounds_state.clone();
             let cb_move = cb.clone();
-            let compute = move |x: Pixels, cx: &App| {
-                let b = *bounds_state.read(cx);
+            let slider_val = move |b: gpui::Bounds<Pixels>, x: Pixels| {
+                let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
                 let w = f32::from(b.size.width).max(1.0);
                 let rel = ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
                 let mut val = min + rel * (max - min);
                 if step > 0.0 {
                     val = min + ((val - min) / step).round() * step;
                 }
-                val.clamp(min, max)
+                val.clamp(lo, hi)
             };
-            let compute_move = move |x: Pixels, cx: &App| {
-                let b = *bounds_move.read(cx);
-                let w = f32::from(b.size.width).max(1.0);
-                let rel = ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
-                let mut val = min + rel * (max - min);
-                if step > 0.0 {
-                    val = min + ((val - min) / step).round() * step;
-                }
-                val.clamp(min, max)
-            };
+            let compute = move |x: Pixels, cx: &App| slider_val(*bounds_state.read(cx), x);
+            let compute_move = move |x: Pixels, cx: &App| slider_val(*bounds_move.read(cx), x);
             el = el
                 .on_mouse_down(gpui::MouseButton::Left, move |ev, window, cx| {
                     drag_down.update(cx, |d, _| *d = true);
@@ -2417,6 +2417,7 @@ impl RenderOnce for MenuItem {
 pub struct MenuContent {
     width_px: Pixels,
     items: Vec<AnyElement>,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 #[derive(IntoElement)]
@@ -2434,6 +2435,7 @@ impl MenuContent {
         Self {
             width_px: px(160.),
             items: Vec::new(),
+            on_close: None,
         }
     }
 
@@ -2442,7 +2444,8 @@ impl MenuContent {
         self
     }
 
-    pub fn on_close(self, _f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
         self
     }
 
@@ -2557,6 +2560,8 @@ impl RenderOnce for DropdownMenu {
                 .children(self.trigger),
         );
         if is_open {
+            let close_cb_pick = self.menu.on_close.clone();
+            let close_cb_out = self.menu.on_close.clone();
             root = root.child(
                 gpui::deferred(
                     gpui::anchored()
@@ -2565,12 +2570,18 @@ impl RenderOnce for DropdownMenu {
                         .child(
                             div()
                                 .mt(px(4.))
-                                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                     cx.stop_propagation();
                                     close_pick.update(cx, |o, _| *o = false);
+                                    if let Some(cb) = &close_cb_pick {
+                                        cb(window, cx);
+                                    }
                                 })
-                                .on_mouse_down_out(move |_, _, cx| {
+                                .on_mouse_down_out(move |_, window, cx| {
                                     close_out.update(cx, |o, _| *o = false);
+                                    if let Some(cb) = &close_cb_out {
+                                        cb(window, cx);
+                                    }
                                 })
                                 .child(self.menu),
                         ),
@@ -2642,18 +2653,26 @@ impl RenderOnce for ContextMenu {
         }
         d = d.children(self.children);
         if let Some(at) = pos {
+            let close_cb_pick = self.menu.on_close.clone();
+            let close_cb_out = self.menu.on_close.clone();
             d = d.child(
                 gpui::deferred(
                     gpui::anchored().position(at).snap_to_window().child(
                         div()
-                            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();
                                 close_pick.update(cx, |p, _| *p = None);
                                 active_close_pick.update(cx, |a, _| *a = None);
+                                if let Some(cb) = &close_cb_pick {
+                                    cb(window, cx);
+                                }
                             })
-                            .on_mouse_down_out(move |_, _, cx| {
+                            .on_mouse_down_out(move |_, window, cx| {
                                 close_out.update(cx, |p, _| *p = None);
                                 active_close_out.update(cx, |a, _| *a = None);
+                                if let Some(cb) = &close_cb_out {
+                                    cb(window, cx);
+                                }
                             })
                             .child(self.menu),
                     ),

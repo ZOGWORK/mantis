@@ -1,10 +1,11 @@
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, div, px,
+    EventEmitter, FocusHandle, Focusable, Font, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TextRun,
+    UTF16Selection, Window, black, canvas, div, font, px,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -94,6 +95,8 @@ struct EditState {
     anchor: usize,
     marked: Option<Range<usize>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    metrics: Rc<RefCell<(Pixels, Pixels, Font)>>,
+    dragging: bool,
     single_line: bool,
 }
 
@@ -104,6 +107,8 @@ impl EditState {
             anchor: 0,
             marked: None,
             bounds: Rc::new(Cell::new(Bounds::default())),
+            metrics: Rc::new(RefCell::new((px(13.), px(18.), font(".SystemUIFont")))),
+            dragging: false,
             single_line,
         }
     }
@@ -209,17 +214,48 @@ impl EditState {
     fn byte_index_for_point(
         &self,
         value: &str,
+        password: bool,
         point: Point<Pixels>,
         pad_x: f32,
         pad_y: f32,
+        window: &Window,
     ) -> usize {
         let b = self.bounds.get();
-        let char_w = 7.4_f32;
-        let line_h = 19.0_f32;
+        let (font_size, line_h_px, text_font) = self.metrics.borrow().clone();
+        let line_h = f32::from(line_h_px).max(18.0);
         let rel_x = (f32::from(point.x - b.origin.x) - pad_x).max(0.0);
-        let col = (rel_x / char_w).round() as usize;
+
+        let shape_col = |line_str: &str| -> usize {
+            if line_str.is_empty() {
+                return 0;
+            }
+            let shaped_str: String = if password {
+                "*".repeat(line_str.chars().count())
+            } else {
+                line_str.to_string()
+            };
+            let run = TextRun {
+                len: shaped_str.len(),
+                font: text_font.clone(),
+                color: black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(shaped_str.into(), font_size, &[run], None);
+            let idx = shaped.closest_index_for_x(px(rel_x));
+            if password {
+                advance_chars_in_slice(line_str, idx)
+            } else {
+                idx.min(line_str.len())
+            }
+        };
+
         if self.single_line {
-            return advance_chars_in_slice(value, col);
+            return shape_col(value);
         }
         let rel_y = (f32::from(point.y - b.origin.y) - pad_y).max(0.0);
         let target_line = (rel_y / line_h).floor() as usize;
@@ -230,7 +266,7 @@ impl EditState {
                 let line_end = value[line_start..]
                     .find('\n')
                     .map_or(value.len(), |n| line_start + n);
-                return line_start + advance_chars_in_slice(&value[line_start..line_end], col);
+                return line_start + shape_col(&value[line_start..line_end]);
             }
             if ch == '\n' {
                 line_idx += 1;
@@ -240,7 +276,7 @@ impl EditState {
         let line_end = value[line_start..]
             .find('\n')
             .map_or(value.len(), |n| line_start + n);
-        line_start + advance_chars_in_slice(&value[line_start..line_end], col)
+        line_start + shape_col(&value[line_start..line_end])
     }
 
     fn selected_text_range(&self, value: &str) -> UTF16Selection {
@@ -335,11 +371,9 @@ fn handle_common_key(
             return CommonKeyResult::Moved;
         }
         if ks.key.eq_ignore_ascii_case("x") {
-            if buf.has_selection(value.len()) {
-                if !password {
-                    let r = buf.selection_range(value.len());
-                    write_copy(cx, value[r].to_string());
-                }
+            if !password && buf.has_selection(value.len()) {
+                let r = buf.selection_range(value.len());
+                write_copy(cx, value[r].to_string());
                 buf.replace_selection(value, "");
                 return CommonKeyResult::Edited;
             }
@@ -659,13 +693,13 @@ impl EntityInputHandler for TextInput {
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let pad_x = if self.bare { 0.0 } else { 10.0 };
-        let b = self
-            .buf
-            .byte_index_for_point(&self.value, point, pad_x, 0.0);
+        let b =
+            self.buf
+                .byte_index_for_point(&self.value, self.password, point, pad_x, 0.0, window);
         Some(utf16_len(&self.value[..b]))
     }
 }
@@ -686,8 +720,17 @@ impl Render for TextInput {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let bounds_cell = self.buf.bounds.clone();
+        let metrics_cell = self.buf.metrics.clone();
         let ime = canvas(
-            move |bounds, _, _| bounds_cell.set(bounds),
+            move |bounds, window, _| {
+                bounds_cell.set(bounds);
+                let style = window.text_style();
+                let rem = window.rem_size();
+                let font_size = style.font_size.to_pixels(rem);
+                let line_h =
+                    px(f32::from(style.line_height.to_pixels(font_size.into(), rem)).max(18.0));
+                *metrics_cell.borrow_mut() = (font_size, line_h, style.font());
+            },
             move |bounds, _, window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
             },
@@ -724,12 +767,45 @@ impl Render for TextInput {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
+                    this.buf.dragging = true;
                     let pad_x = if this.bare { 0.0 } else { 10.0 };
-                    let idx = this
-                        .buf
-                        .byte_index_for_point(&this.value, ev.position, pad_x, 0.0);
+                    let idx = this.buf.byte_index_for_point(
+                        &this.value,
+                        this.password,
+                        ev.position,
+                        pad_x,
+                        0.0,
+                        window,
+                    );
                     this.buf.move_to(idx, this.value.len(), ev.modifiers.shift);
                     cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.buf.dragging && ev.pressed_button == Some(MouseButton::Left) {
+                    let pad_x = if this.bare { 0.0 } else { 10.0 };
+                    let idx = this.buf.byte_index_for_point(
+                        &this.value,
+                        this.password,
+                        ev.position,
+                        pad_x,
+                        0.0,
+                        window,
+                    );
+                    this.buf.move_to(idx, this.value.len(), true);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.buf.dragging = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.buf.dragging = false;
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))
@@ -921,13 +997,13 @@ impl EntityInputHandler for Textarea {
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let (pad_x, pad_y) = if self.bare { (0.0, 0.0) } else { (10.0, 8.0) };
         let b = self
             .buf
-            .byte_index_for_point(&self.value, point, pad_x, pad_y);
+            .byte_index_for_point(&self.value, false, point, pad_x, pad_y, window);
         Some(utf16_len(&self.value[..b]))
     }
 }
@@ -948,8 +1024,17 @@ impl Render for Textarea {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let bounds_cell = self.buf.bounds.clone();
+        let metrics_cell = self.buf.metrics.clone();
         let ime = canvas(
-            move |bounds, _, _| bounds_cell.set(bounds),
+            move |bounds, window, _| {
+                bounds_cell.set(bounds);
+                let style = window.text_style();
+                let rem = window.rem_size();
+                let font_size = style.font_size.to_pixels(rem);
+                let line_h =
+                    px(f32::from(style.line_height.to_pixels(font_size.into(), rem)).max(18.0));
+                *metrics_cell.borrow_mut() = (font_size, line_h, style.font());
+            },
             move |bounds, _, window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
             },
@@ -995,12 +1080,45 @@ impl Render for Textarea {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
+                    this.buf.dragging = true;
                     let (pad_x, pad_y) = if this.bare { (0.0, 0.0) } else { (10.0, 8.0) };
-                    let idx = this
-                        .buf
-                        .byte_index_for_point(&this.value, ev.position, pad_x, pad_y);
+                    let idx = this.buf.byte_index_for_point(
+                        &this.value,
+                        false,
+                        ev.position,
+                        pad_x,
+                        pad_y,
+                        window,
+                    );
                     this.buf.move_to(idx, this.value.len(), ev.modifiers.shift);
                     cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.buf.dragging && ev.pressed_button == Some(MouseButton::Left) {
+                    let (pad_x, pad_y) = if this.bare { (0.0, 0.0) } else { (10.0, 8.0) };
+                    let idx = this.buf.byte_index_for_point(
+                        &this.value,
+                        false,
+                        ev.position,
+                        pad_x,
+                        pad_y,
+                        window,
+                    );
+                    this.buf.move_to(idx, this.value.len(), true);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.buf.dragging = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.buf.dragging = false;
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))

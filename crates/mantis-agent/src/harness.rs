@@ -54,30 +54,46 @@ pub(crate) fn command_for(program: &Path) -> Command {
 fn npm_node_command(shim: &Path) -> Option<Command> {
     let dir = shim.parent()?;
     let text = std::fs::read_to_string(shim).ok()?;
-    for (idx, _) in text.match_indices("node_modules") {
-        let rest = &text[idx..];
-        let end = rest
-            .find(['"', '\'', ' ', '\t', '\r', '\n', ';'])
-            .unwrap_or(rest.len());
-        let target = dir.join(rest[..end].replace('/', "\\"));
-        if !target.is_file() {
+    for raw in text.split(['"', '\'', ' ', '\t', '\r', '\n', ';']) {
+        let mut tok = raw.trim();
+        for prefix in [
+            "%~dp0%",
+            "%~dp0",
+            "%dp0%",
+            "$basedir/",
+            "$basedir\\",
+            "./",
+            ".\\",
+        ] {
+            if let Some(rest) = tok.strip_prefix(prefix) {
+                tok = rest;
+            }
+        }
+        let tok = tok.trim_start_matches(['/', '\\']);
+        if tok.is_empty() {
             continue;
         }
-        let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext.eq_ignore_ascii_case("exe") {
-            return Some(Command::new(target));
+        let candidate = dir.join(tok.replace('/', "\\"));
+        let ext = candidate
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "exe" | "js" | "mjs" | "cjs") || !candidate.is_file() {
+            continue;
         }
-        if matches!(ext.to_ascii_lowercase().as_str(), "js" | "mjs" | "cjs") {
-            let node = dir.join("node.exe");
-            let exe = if node.is_file() {
-                node
-            } else {
-                PathBuf::from("node.exe")
-            };
-            let mut cmd = Command::new(exe);
-            cmd.arg(target);
-            return Some(cmd);
+        if ext == "exe" {
+            return Some(Command::new(candidate));
         }
+        let node = dir.join("node.exe");
+        let exe = if node.is_file() {
+            node
+        } else {
+            PathBuf::from("node.exe")
+        };
+        let mut cmd = Command::new(exe);
+        cmd.arg(candidate);
+        return Some(cmd);
     }
     None
 }
@@ -380,14 +396,18 @@ impl Harness {
         let mut stdin = child.stdin.take();
         let lines = lines_of(child.stdout.take().context("no output from Claude Code")?);
         let errors = Arc::new(Mutex::new(String::new()));
-        let stderr_thread = child.stderr.take().map(|mut err| {
+        let (err_done_tx, err_done_rx) = mpsc::channel::<()>();
+        if let Some(mut err) = child.stderr.take() {
             let errors = errors.clone();
             std::thread::spawn(move || {
                 let mut text = String::new();
                 let _ = err.read_to_string(&mut text);
                 *errors.lock().unwrap_or_else(|p| p.into_inner()) = text;
-            })
-        });
+                let _ = err_done_tx.send(());
+            });
+        } else {
+            let _ = err_done_tx.send(());
+        }
         if let Some(input) = stdin.as_mut() {
             say(input, prompt)?;
         }
@@ -428,9 +448,7 @@ impl Harness {
         if run.stopped {
             return Ok(run);
         }
-        if let Some(handle) = stderr_thread {
-            let _ = handle.join();
-        }
+        let _ = err_done_rx.recv_timeout(Duration::from_millis(200));
         let said = format!(
             "{}\n{}",
             errors.lock().unwrap_or_else(|p| p.into_inner()),
