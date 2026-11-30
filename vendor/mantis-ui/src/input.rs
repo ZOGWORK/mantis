@@ -1,8 +1,10 @@
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    UTF16Selection, Window, canvas, div, px,
 };
+use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub struct Submitted(pub String);
@@ -18,6 +20,30 @@ fn is_printable(ks: &gpui::Keystroke) -> bool {
     !ks.modifiers.platform
         && ((!ks.modifiers.control && !ks.modifiers.alt)
             || (ks.modifiers.control && ks.modifiers.alt))
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn utf16_range_to_byte_range(s: &str, range: Range<usize>) -> Range<usize> {
+    let mut u16_pos = 0usize;
+    let mut start_b = s.len();
+    let mut end_b = s.len();
+    for (b_idx, ch) in s.char_indices() {
+        if u16_pos >= range.start && start_b == s.len() {
+            start_b = b_idx;
+        }
+        u16_pos += ch.len_utf16();
+        if u16_pos >= range.end && end_b == s.len() {
+            end_b = b_idx + ch.len_utf8();
+            break;
+        }
+    }
+    if range.start == 0 {
+        start_b = 0;
+    }
+    start_b.min(end_b)..end_b.max(start_b)
 }
 
 pub struct TextInput {
@@ -71,7 +97,8 @@ impl TextInput {
             && ks.key.eq_ignore_ascii_case("v");
         if paste {
             if let Some(pasted) = read_paste(cx) {
-                self.value.push_str(&pasted.replace(['\r', '\n'], ""));
+                let single_line = pasted.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                self.value.push_str(&single_line);
                 cx.emit(Changed(self.value.clone()));
                 cx.notify();
             }
@@ -95,6 +122,91 @@ impl TextInput {
             cx.emit(Changed(self.value.clone()));
             cx.notify();
         }
+    }
+}
+
+impl EntityInputHandler for TextInput {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let br = utf16_range_to_byte_range(&self.value, range.clone());
+        *adjusted_range = Some(range);
+        Some(self.value[br].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = utf16_len(&self.value);
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        if let Some(r) = range {
+            let br = utf16_range_to_byte_range(&self.value, r);
+            self.value.replace_range(br, &clean);
+        } else {
+            self.value.push_str(&clean);
+        }
+        cx.emit(Changed(self.value.clone()));
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_text_in_range(range, new_text, window, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(utf16_len(&self.value))
     }
 }
 
@@ -123,7 +235,18 @@ impl Render for TextInput {
         } else {
             t.foreground
         };
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let ime = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+            },
+        )
+        .absolute()
+        .inset_0();
         let mut el = div()
+            .relative()
             .track_focus(&self.focus)
             .w_full()
             .min_h(px(28.))
@@ -138,6 +261,7 @@ impl Render for TextInput {
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))
+            .child(ime)
             .child(display);
         if !self.bare {
             el = el
@@ -160,6 +284,7 @@ pub struct Textarea {
     pub min_height: Pixels,
     pub max_height: Option<Pixels>,
     focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 impl Textarea {
@@ -176,6 +301,7 @@ impl Textarea {
             min_height: px(64.),
             max_height: None,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -189,6 +315,7 @@ impl Textarea {
 
     pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         self.value = value.into();
+        self.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -208,6 +335,7 @@ impl Textarea {
         if paste {
             if let Some(pasted) = read_paste(cx) {
                 self.value.push_str(&pasted.replace("\r\n", "\n"));
+                self.scroll.scroll_to_bottom();
                 cx.emit(Changed(self.value.clone()));
                 cx.notify();
             }
@@ -219,12 +347,14 @@ impl Textarea {
                 return;
             }
             self.value.push('\n');
+            self.scroll.scroll_to_bottom();
             cx.emit(Changed(self.value.clone()));
             cx.notify();
             return;
         }
         if ks.key == "backspace" {
             if self.value.pop().is_some() {
+                self.scroll.scroll_to_bottom();
                 cx.emit(Changed(self.value.clone()));
                 cx.notify();
             }
@@ -234,9 +364,96 @@ impl Textarea {
             && let Some(ch) = &ks.key_char
         {
             self.value.push_str(ch);
+            self.scroll.scroll_to_bottom();
             cx.emit(Changed(self.value.clone()));
             cx.notify();
         }
+    }
+}
+
+impl EntityInputHandler for Textarea {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let br = utf16_range_to_byte_range(&self.value, range.clone());
+        *adjusted_range = Some(range);
+        Some(self.value[br].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = utf16_len(&self.value);
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = text.replace("\r\n", "\n");
+        if let Some(r) = range {
+            let br = utf16_range_to_byte_range(&self.value, r);
+            self.value.replace_range(br, &clean);
+        } else {
+            self.value.push_str(&clean);
+        }
+        self.scroll.scroll_to_bottom();
+        cx.emit(Changed(self.value.clone()));
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_text_in_range(range, new_text, window, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(utf16_len(&self.value))
     }
 }
 
@@ -263,8 +480,20 @@ impl Render for Textarea {
         } else {
             t.foreground
         };
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let ime = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+            },
+        )
+        .absolute()
+        .inset_0();
         let mut el = div()
             .id("textarea-scroll")
+            .relative()
+            .track_scroll(&self.scroll)
             .track_focus(&self.focus)
             .w_full()
             .min_h(self.min_height)
@@ -279,6 +508,7 @@ impl Render for Textarea {
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))
+            .child(ime)
             .child(display);
         if let Some(max_h) = self.max_height {
             el = el.max_h(max_h).overflow_y_scroll();

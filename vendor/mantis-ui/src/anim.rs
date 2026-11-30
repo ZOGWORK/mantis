@@ -58,6 +58,7 @@ pub fn key(parent: &ElementId, suffix: &str) -> ElementId {
 
 #[derive(Clone, Copy)]
 struct TweenState {
+    orig_from: f32,
     from: f32,
     to: f32,
     current: f32,
@@ -97,6 +98,7 @@ pub fn tween(
         let mut map = map.borrow_mut();
         prune_stale(&mut map, now);
         let entry = map.entry(k).or_insert(TweenState {
+            orig_from: target,
             from: target,
             to: target,
             current: target,
@@ -106,6 +108,7 @@ pub fn tween(
         entry.last_seen = now;
         if (entry.to - target).abs() > f32::EPSILON {
             *entry = TweenState {
+                orig_from: entry.current,
                 from: entry.current,
                 to: target,
                 current: entry.current,
@@ -143,6 +146,7 @@ pub fn tween_from(
         let mut map = map.borrow_mut();
         prune_stale(&mut map, now);
         let entry = map.entry(k).or_insert(TweenState {
+            orig_from: from,
             from,
             to,
             current: from,
@@ -150,6 +154,16 @@ pub fn tween_from(
             last_seen: now,
         });
         entry.last_seen = now;
+        if (entry.orig_from - from).abs() > f32::EPSILON || (entry.to - to).abs() > f32::EPSILON {
+            *entry = TweenState {
+                orig_from: from,
+                from,
+                to,
+                current: from,
+                started: now,
+                last_seen: now,
+            };
+        }
         let elapsed_ms = now.duration_since(entry.started).as_secs_f32() * 1000.0;
         let raw_t = (elapsed_ms / transition.duration_ms as f32).clamp(0.0, 1.0);
         let eased = transition.ease.at(raw_t);

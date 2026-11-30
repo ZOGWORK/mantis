@@ -234,8 +234,18 @@ impl Workspace {
             for (i, path) in self.form.files.iter().enumerate() {
                 let folder = path.is_dir();
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let home = mantis_core::paths::user_home().map(|p| p.display().to_string()).unwrap_or_default();
-                let place = path.parent().map(|p| if home.is_empty() { p.display().to_string() } else { p.display().to_string().replace(&home, "~") }).unwrap_or_default();
+                let home = mantis_core::paths::user_home();
+                let place = path
+                    .parent()
+                    .map(|p| match &home {
+                        Some(h) if !h.as_os_str().is_empty() => match p.strip_prefix(h) {
+                            Ok(rel) if rel.as_os_str().is_empty() => "~".to_string(),
+                            Ok(rel) => format!("~{}{}", std::path::MAIN_SEPARATOR, rel.display()),
+                            Err(_) => p.display().to_string(),
+                        },
+                        _ => p.display().to_string(),
+                    })
+                    .unwrap_or_default();
                 list = list.child(
                     div()
                         .flex()

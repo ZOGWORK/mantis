@@ -1324,7 +1324,8 @@ impl RenderOnce for Slider {
             let (min, max, step) = (self.min, self.max, self.step);
             let drag_down = drag_state.clone();
             let drag_move = drag_state.clone();
-            let drag_up = drag_state;
+            let drag_up = drag_state.clone();
+            let drag_out = drag_state;
             let bounds_move = bounds_state.clone();
             let cb_move = cb.clone();
             let compute = move |x: Pixels, cx: &App| {
@@ -1361,6 +1362,9 @@ impl RenderOnce for Slider {
                 })
                 .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
                     drag_up.update(cx, |d, _| *d = false);
+                })
+                .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| {
+                    drag_out.update(cx, |d, _| *d = false);
                 });
         }
         el
@@ -1776,6 +1780,9 @@ impl RenderOnce for TableCell {
             .overflow_hidden()
             .text_size(px(12.))
             .child(self.content);
+        if self.span_cols > 1 {
+            d.style().flex_grow = Some(self.span_cols as f32);
+        }
         if self.align_right {
             d = d.justify_end();
         }
@@ -1990,7 +1997,10 @@ impl MessageScrollerHandle {
     }
 
     pub fn scrollable(&self) -> ScrollableState {
-        ScrollableState { end: false }
+        let offset = self.scroll.offset();
+        let max = self.scroll.max_offset();
+        let end = (-offset.y) >= (max.height - px(4.0));
+        ScrollableState { end }
     }
 
     pub fn scroll_to_end(&self, _animated: bool) {
@@ -2033,6 +2043,7 @@ impl RenderOnce for MessageScrollerItem {
 pub struct MessageScroller {
     id: ElementId,
     handle: gpui::ScrollHandle,
+    auto: bool,
     gap_px: Option<Pixels>,
     pad: Option<gpui::Edges<Pixels>>,
     items: Vec<MessageScrollerItem>,
@@ -2043,13 +2054,15 @@ impl MessageScroller {
         Self {
             id: id.into(),
             handle: handle.scroll.clone(),
+            auto: false,
             gap_px: None,
             pad: None,
             items: Vec::new(),
         }
     }
 
-    pub fn auto_scroll(self, _auto: bool) -> Self {
+    pub fn auto_scroll(mut self, auto: bool) -> Self {
+        self.auto = auto;
         self
     }
 
@@ -2079,6 +2092,9 @@ impl MessageScroller {
 
 impl RenderOnce for MessageScroller {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        if self.auto {
+            self.handle.scroll_to_bottom();
+        }
         let mut d = div()
             .id(self.id)
             .track_scroll(&self.handle)
@@ -2525,8 +2541,24 @@ impl RenderOnce for Popover {
             if let Some(on_close) = self.on_close {
                 panel = panel.on_mouse_down_out(move |_, window, cx| on_close(window, cx));
             }
+            let anchor_corner = match (self._side, self._align) {
+                (OverlaySide::Top, OverlayAlign::End) => gpui::Corner::BottomRight,
+                (OverlaySide::Top, _) => gpui::Corner::BottomLeft,
+                (OverlaySide::Bottom, OverlayAlign::End) => gpui::Corner::TopRight,
+                (OverlaySide::Bottom, _) => gpui::Corner::TopLeft,
+                (OverlaySide::Left, OverlayAlign::End) => gpui::Corner::BottomRight,
+                (OverlaySide::Left, _) => gpui::Corner::TopRight,
+                (OverlaySide::Right, OverlayAlign::End) => gpui::Corner::BottomLeft,
+                (OverlaySide::Right, _) => gpui::Corner::TopLeft,
+            };
             d = d.child(
-                gpui::deferred(gpui::anchored().snap_to_window().child(panel)).with_priority(10),
+                gpui::deferred(
+                    gpui::anchored()
+                        .anchor(anchor_corner)
+                        .snap_to_window()
+                        .child(panel),
+                )
+                .with_priority(10),
             );
         }
         d

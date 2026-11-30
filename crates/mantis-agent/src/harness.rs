@@ -34,20 +34,42 @@ pub fn find_claude() -> Option<PathBuf> {
     crate::models::find_program("claude", "MANTIS_CLAUDE", "claude_path")
 }
 
-/// Build a `Command` for an external agent binary, wrapping `.cmd`/`.bat` shims with
-/// `cmd /C` on Windows so npm-installed agents start cleanly.
+/// Build a `Command` for an external agent binary. On Windows, npm `.cmd`/`.bat` shims
+/// are resolved to `node.exe` + their JS entrypoint when possible so spaced/quoted
+/// arguments pass directly via `CreateProcess` without `cmd.exe` re-parsing.
 pub(crate) fn command_for(program: &Path) -> Command {
     #[cfg(windows)]
     {
         if let Some(ext) = program.extension().and_then(|e| e.to_str())
             && (ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
         {
+            if let Some(cmd) = npm_node_command(program) {
+                return cmd;
+            }
             let mut cmd = Command::new("cmd");
-            cmd.args(["/C", &program.to_string_lossy()]);
+            cmd.args(["/D", "/C", &program.to_string_lossy()]);
             return cmd;
         }
     }
     Command::new(program)
+}
+
+#[cfg(windows)]
+fn npm_node_command(shim: &Path) -> Option<Command> {
+    let dir = shim.parent()?;
+    let text = std::fs::read_to_string(shim).ok()?;
+    let idx = text.find("node_modules")?;
+    let rest = &text[idx..];
+    let end = rest.find(['"', '\'', ' ', '\t', '\r', '\n']).unwrap_or(rest.len());
+    let script = dir.join(rest[..end].replace('/', "\\"));
+    if !script.is_file() {
+        return None;
+    }
+    let node = dir.join("node.exe");
+    let exe = if node.is_file() { node } else { PathBuf::from("node.exe") };
+    let mut cmd = Command::new(exe);
+    cmd.arg(script);
+    Some(cmd)
 }
 
 /// Run an agent program in the person's own home, where its sign-in is, even when Mantis

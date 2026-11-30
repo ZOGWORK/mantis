@@ -22,7 +22,7 @@ pub fn app_data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         user_home()
-            .unwrap_or_default()
+            .unwrap_or_else(std::env::temp_dir)
             .join("Library/Application Support/Mantis")
     }
     #[cfg(target_os = "windows")]
