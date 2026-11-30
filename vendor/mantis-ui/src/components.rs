@@ -2629,6 +2629,12 @@ impl DropdownMenu {
 impl RenderOnce for DropdownMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open_state = window.use_keyed_state(crate::key(&self.id, "open"), cx, |_, _| false);
+        let trigger_bounds =
+            window.use_keyed_state(crate::key(&self.id, "trigger_bounds"), cx, |_, _| {
+                std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()))
+            });
+        let bounds_for_canvas = trigger_bounds.read(cx).clone();
+        let bounds_for_close = trigger_bounds.read(cx).clone();
         let is_open = *open_state.read(cx);
         let toggle = open_state.clone();
         let close_out = open_state.clone();
@@ -2639,12 +2645,21 @@ impl RenderOnce for DropdownMenu {
         };
         let mut root = div().id(self.id).relative().flex().child(
             div()
+                .relative()
                 .flex()
                 .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                     toggle.update(cx, |o, _| *o = !*o);
                 })
-                .children(self.trigger),
+                .children(self.trigger)
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| bounds_for_canvas.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
         );
         if is_open {
             let close_cb_pick = self.menu.on_close.clone();
@@ -2664,10 +2679,12 @@ impl RenderOnce for DropdownMenu {
                                         cb(window, cx);
                                     }
                                 })
-                                .on_mouse_down_out(move |_, window, cx| {
-                                    close_out.update(cx, |o, _| *o = false);
-                                    if let Some(cb) = &close_cb_out {
-                                        cb(window, cx);
+                                .on_mouse_down_out(move |ev, window, cx| {
+                                    if !bounds_for_close.get().contains(&ev.position) {
+                                        close_out.update(cx, |o, _| *o = false);
+                                        if let Some(cb) = &close_cb_out {
+                                            cb(window, cx);
+                                        }
                                     }
                                 })
                                 .child(self.menu),

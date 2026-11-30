@@ -168,6 +168,7 @@ struct EditState {
     metrics: Rc<RefCell<(Pixels, Pixels, Font)>>,
     dragging: bool,
     single_line: bool,
+    goal_col: Option<usize>,
     undo_stack: Vec<EditOp>,
     redo_stack: Vec<EditOp>,
 }
@@ -182,6 +183,7 @@ impl EditState {
             metrics: Rc::new(RefCell::new((px(13.), px(18.), font(".SystemUIFont")))),
             dragging: false,
             single_line,
+            goal_col: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -191,6 +193,7 @@ impl EditState {
         self.cursor = value.len();
         self.anchor = self.cursor;
         self.marked = None;
+        self.goal_col = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
     }
@@ -199,6 +202,7 @@ impl EditState {
         self.cursor = 0;
         self.anchor = 0;
         self.marked = None;
+        self.goal_col = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
     }
@@ -292,12 +296,14 @@ impl EditState {
             self.anchor = self.cursor;
         }
         self.marked = None;
+        self.goal_col = None;
     }
 
     fn select_all(&mut self, len: usize) {
         self.anchor = 0;
         self.cursor = len;
         self.marked = None;
+        self.goal_col = None;
     }
 
     fn replace_selection(&mut self, value: &mut String, text: &str) {
@@ -343,28 +349,28 @@ impl EditState {
         let cur = self.cursor.min(value.len());
         let line_start = value[..cur].rfind('\n').map_or(0, |i| i + 1);
         let line_end = value[cur..].find('\n').map_or(value.len(), |i| cur + i);
-        let col_chars = value[line_start..cur].chars().count();
-        if !down {
+        let col_chars = self
+            .goal_col
+            .unwrap_or_else(|| value[line_start..cur].chars().count());
+        let next_pos = if !down {
             if line_start == 0 {
-                self.move_to(0, value.len(), extend);
-                return;
+                0
+            } else {
+                let prev_end = line_start - 1;
+                let prev_start = value[..prev_end].rfind('\n').map_or(0, |i| i + 1);
+                prev_start + advance_chars_in_slice(&value[prev_start..prev_end], col_chars)
             }
-            let prev_end = line_start - 1;
-            let prev_start = value[..prev_end].rfind('\n').map_or(0, |i| i + 1);
-            let offset = advance_chars_in_slice(&value[prev_start..prev_end], col_chars);
-            self.move_to(prev_start + offset, value.len(), extend);
+        } else if line_end >= value.len() {
+            value.len()
         } else {
-            if line_end >= value.len() {
-                self.move_to(value.len(), value.len(), extend);
-                return;
-            }
             let next_start = line_end + 1;
             let next_end = value[next_start..]
                 .find('\n')
                 .map_or(value.len(), |i| next_start + i);
-            let offset = advance_chars_in_slice(&value[next_start..next_end], col_chars);
-            self.move_to(next_start + offset, value.len(), extend);
-        }
+            next_start + advance_chars_in_slice(&value[next_start..next_end], col_chars)
+        };
+        self.move_to(next_pos, value.len(), extend);
+        self.goal_col = Some(col_chars);
     }
 
     fn byte_index_for_point(
@@ -512,10 +518,11 @@ impl EditState {
             .map(|r| utf16_range_to_byte_range(value, r))
             .or(was_marked.clone())
             .unwrap_or_else(|| self.selection_range(value.len()));
-        self.apply_range(value, br.clone(), &clean, was_marked.is_none());
-        if let Some(m_range) = was_marked
+        let replaces_exact_mark = was_marked.as_ref().is_some_and(|m| br == *m);
+        self.apply_range(value, br, &clean, !replaces_exact_mark);
+        if replaces_exact_mark
             && let Some(last) = self.undo_stack.last_mut()
-            && last.offset == m_range.start
+            && was_marked.is_some_and(|m| last.offset == m.start)
         {
             last.inserted = clean;
             last.next_anchor = self.anchor;
@@ -940,13 +947,19 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let pad_x = if self.bare { 0.0 } else { 10.0 };
+        let (_, line_h_px, _) = self.buf.metrics.borrow().clone();
+        let pad_y = if self.bare {
+            0.0
+        } else {
+            ((f32::from(element_bounds.size.height) - f32::from(line_h_px)).max(0.0) * 0.5).max(4.0)
+        };
         Some(self.buf.bounds_for_range(
             &self.value,
             self.password,
             range_utf16,
             element_bounds,
             pad_x,
-            0.0,
+            pad_y,
             0.0,
             window,
         ))
@@ -1472,7 +1485,7 @@ mod tests {
         buf.move_vertical(val, true, false);
         assert_eq!(buf.cursor, 7); // end of "xy" (len 2)
         buf.move_vertical(val, true, false);
-        assert_eq!(buf.cursor, 10); // col 2 on "12345"
+        assert_eq!(buf.cursor, 11); // col 3 on "12345"
         buf.move_vertical(val, false, false);
         assert_eq!(buf.cursor, 7);
     }
