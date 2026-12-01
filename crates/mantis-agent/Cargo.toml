@@ -26,3 +26,6 @@ tiny_http = "0.12"
 uuid = { workspace = true, features = ["v4"] }
 url = "2"
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+hayro = "0.9"

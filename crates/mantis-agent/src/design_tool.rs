@@ -780,7 +780,7 @@ fn move_axle(s: &mut Session, j: &kin::Joint, on: &str, solved: &kin::Solved, by
 
 fn export_dir(s: &Session) -> std::path::PathBuf {
     let name: String = s.board.name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
-    let base = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Mantis").join("Exports");
+    let base = mantis_core::paths::projects_home().join("Exports");
     base.join(if name.trim_matches('-').is_empty() { "design".to_string() } else { name })
 }
 

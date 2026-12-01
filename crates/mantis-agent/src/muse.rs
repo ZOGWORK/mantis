@@ -15,7 +15,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -50,7 +49,7 @@ fn command_id() -> String {
 /// The person is signed in to Muse, or why not. Muse's protocol has no way to ask, so its
 /// command line is asked.
 fn signed_in(program: &Path) -> Result<()> {
-    let mut command = Command::new(program);
+    let mut command = crate::harness::command_for(program);
     command.args(["usage", "--json"]).env("MUSE_NO_AUTO_UPDATE", "1").env_remove("META_API_KEY");
     crate::harness::agent_home(&mut command);
     let out = command.output().context("could not run Muse")?;
@@ -66,7 +65,7 @@ fn signed_in(program: &Path) -> Result<()> {
 
 /// A host, initialized. `settings` are its `-c` settings.
 fn start(program: &Path, settings: &[(String, Value)]) -> Result<Rpc> {
-    let mut command = Command::new(program);
+    let mut command = crate::harness::command_for(program);
     // Muse loads the rules of a trusted workspace; this one is Mantis's own folder.
     command.args(["serve", "--trust-workspace", "--disable-shell", "--disable-write", "--disable-request-user-input"]);
     for (key, value) in settings {
@@ -112,7 +111,7 @@ pub fn models(program: &Path) -> Result<Vec<ModelInfo>> {
     rpc.close(Duration::from_secs(2));
     if listed["models"].as_array().is_none_or(|m| m.is_empty()) {
         // Its command line fetches the catalog itself, and names the models.
-        let mut command = Command::new(program);
+        let mut command = crate::harness::command_for(program);
         command.args(["exec", "--list-models"]).env("MUSE_NO_AUTO_UPDATE", "1").env_remove("META_API_KEY");
         crate::harness::agent_home(&mut command);
         let out = command.output().context("could not run Muse")?;

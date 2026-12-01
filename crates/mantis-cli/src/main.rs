@@ -207,6 +207,7 @@ fn main() -> Result<()> {
                 let moment = r.runs[run].at(value("--at").unwrap_or(60.0));
                 let scene = replay.frame(&r, run, &moment, [38, 40, 46]);
                 let cam = replay.camera(&r, run, Camera::fit(to_mm(b.outline.w) as f32, to_mm(b.outline.h) as f32, w as f32 / h as f32, false), w as f32 / h as f32);
+                #[cfg(target_os = "macos")]
                 let frame = match mantis_render::gpu::GpuRenderer::new() {
                     Some(mut gpu) => {
                         gpu.set_scene(&scene);
@@ -214,6 +215,8 @@ fn main() -> Result<()> {
                     }
                     None => render(&scene, &cam, w, h, &RenderOptions::default()),
                 };
+                #[cfg(not(target_os = "macos"))]
+                let frame = render(&scene, &cam, w, h, &RenderOptions::default());
                 frame.save_png(Path::new(&args[i + 1]))?;
                 println!("drew {} at frame {} of {}", mantis_sim::WAYS[run].0, moment.frame, r.runs[run].frames.len() - 1);
             }
@@ -276,6 +279,7 @@ fn main() -> Result<()> {
                 }
             }
             let cpu = args.iter().any(|a| a == "--cpu");
+            #[cfg(target_os = "macos")]
             let frame = match (cpu, mantis_render::gpu::GpuRenderer::new()) {
                 (false, Some(mut gpu)) => {
                     let upload = std::time::Instant::now();
@@ -293,6 +297,14 @@ fn main() -> Result<()> {
                     println!("{} triangles, CPU: {:.1} ms", scene.tris.len(), start.elapsed().as_secs_f64() * 1000.0);
                     frame
                 }
+            };
+            #[cfg(not(target_os = "macos"))]
+            let frame = {
+                let _ = cpu;
+                let start = std::time::Instant::now();
+                let frame = render(&scene, &cam, w, h, &RenderOptions::default());
+                println!("{} triangles, CPU: {:.1} ms", scene.tris.len(), start.elapsed().as_secs_f64() * 1000.0);
+                frame
             };
             frame.save_png(Path::new(out))?;
         }

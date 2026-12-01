@@ -31,25 +31,109 @@ const HARNESS_NOTE: &str = "\n\nYou are running inside Claude Code. The Mantis t
 /// the first one found on the search path or where its installers put it. An app started
 /// from the Finder has a short search path, so the usual places are tried by name.
 pub fn find_claude() -> Option<PathBuf> {
-    if let Some(path) = crate::config_value("MANTIS_CLAUDE", "claude_path") {
-        let path = PathBuf::from(path);
-        return runnable(&path).then_some(path);
+    crate::models::find_program("claude", "MANTIS_CLAUDE", "claude_path")
+}
+
+/// Build a `Command` for an external agent binary. On Windows, npm `.cmd`/`.bat` shims
+/// are resolved to `node.exe` + their JS entrypoint when possible so spaced/quoted
+/// arguments pass directly via `CreateProcess` without `cmd.exe` re-parsing.
+pub(crate) fn command_for(program: &Path) -> Command {
+    #[cfg(windows)]
+    {
+        if let Some(ext) = program.extension().and_then(|e| e.to_str())
+            && (ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+        {
+            if let Some(cmd) = npm_node_command(program) {
+                return cmd;
+            }
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/D", "/C", &program.to_string_lossy()]);
+            return cmd;
+        }
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut places: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    if let Some(home) = &home {
-        places.extend([home.join(".local/bin"), home.join(".claude/local"), home.join(".npm-global/bin"), home.join(".bun/bin")]);
+    Command::new(program)
+}
+
+#[cfg(windows)]
+fn npm_node_command(shim: &Path) -> Option<Command> {
+    let dir = shim.parent()?;
+    let text = std::fs::read_to_string(shim).ok()?;
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty()
+            || lower.starts_with("@rem")
+            || lower.starts_with("rem ")
+            || lower.starts_with("::")
+            || lower.starts_with('#')
+            || lower == "endlocal"
+            || lower.starts_with("exit ")
+            || lower.starts_with("goto ")
+        {
+            continue;
+        }
+        for raw in trimmed.split(['"', '\'', ' ', '\t', ';']) {
+            let mut tok = raw.trim();
+            for prefix in [
+                "%~dp0%",
+                "%~dp0",
+                "%dp0%",
+                "$basedir/",
+                "$basedir\\",
+                "./",
+                ".\\",
+            ] {
+                if let Some(rest) = tok.strip_prefix(prefix) {
+                    tok = rest;
+                }
+            }
+            let tok = tok.trim_start_matches(['/', '\\']);
+            if tok.is_empty() {
+                continue;
+            }
+            let candidate = dir.join(tok.replace('/', "\\"));
+            let ext = candidate
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "exe" | "js" | "mjs" | "cjs") || !candidate.is_file() {
+                continue;
+            }
+            if ext == "exe" {
+                if candidate
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("node.exe"))
+                {
+                    continue;
+                }
+                return Some(Command::new(candidate));
+            }
+            let node = dir.join("node.exe");
+            let exe = if node.is_file() {
+                node
+            } else {
+                PathBuf::from("node.exe")
+            };
+            let mut cmd = Command::new(exe);
+            cmd.arg(candidate);
+            return Some(cmd);
+        }
     }
-    places.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    places.into_iter().map(|dir| dir.join("claude")).find(|p| runnable(p))
+    None
 }
 
 /// Run an agent program in the person's own home, where its sign-in is, even when Mantis
 /// itself runs with another (as a test build does): `MANTIS_AGENT_HOME`, or the older
 /// `MANTIS_CLAUDE_HOME`.
 pub(crate) fn agent_home(command: &mut Command) {
-    if let Some(home) = std::env::var_os("MANTIS_AGENT_HOME").or_else(|| std::env::var_os("MANTIS_CLAUDE_HOME")) {
-        command.env("HOME", home);
+    if let Some(home) =
+        std::env::var_os("MANTIS_AGENT_HOME").or_else(|| std::env::var_os("MANTIS_CLAUDE_HOME"))
+    {
+        command.env("HOME", &home);
+        #[cfg(windows)]
+        command.env("USERPROFILE", &home);
     }
 }
 
@@ -57,7 +141,8 @@ pub(crate) fn runnable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
@@ -73,14 +158,28 @@ pub fn engine_setting() -> String {
 
 /// Claude Code, when it is installed and the agent is set to use it.
 pub fn claude_code() -> Option<PathBuf> {
-    if engine_setting() == "api" { None } else { find_claude() }
+    if engine_setting() == "api" {
+        None
+    } else {
+        find_claude()
+    }
 }
 
 /// The folder Claude Code runs in for Mantis: where its sessions are filed and where pages
 /// are left for it to read.
 pub(crate) fn workdir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("no home directory")?;
-    let dir = PathBuf::from(home).join("Library/Application Support/Mantis/agent");
+    #[cfg(windows)]
+    let has_base = mantis_core::paths::user_home().is_some()
+        || std::env::var_os("LOCALAPPDATA").is_some_and(|v| !v.is_empty());
+    #[cfg(target_os = "macos")]
+    let has_base = mantis_core::paths::user_home().is_some();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let has_base = mantis_core::paths::user_home().is_some()
+        || std::env::var_os("XDG_DATA_HOME").is_some_and(|v| !v.is_empty());
+    if !has_base {
+        anyhow::bail!("no home directory");
+    }
+    let dir = mantis_core::paths::app_data_dir().join("agent");
     std::fs::create_dir_all(dir.join("pages"))?;
     Ok(dir)
 }
@@ -115,7 +214,14 @@ struct Run {
 
 impl Harness {
     pub fn new(claude: PathBuf) -> Harness {
-        Harness { claude, session: uuid::Uuid::now_v7().to_string(), known: Some(false), earlier: Vec::new(), turns: 0, context: 0 }
+        Harness {
+            claude,
+            session: uuid::Uuid::now_v7().to_string(),
+            known: Some(false),
+            earlier: Vec::new(),
+            turns: 0,
+            context: 0,
+        }
     }
 
     /// Carry on the conversation with this id, which Claude Code may already have.
@@ -155,13 +261,35 @@ impl crate::External for Harness {
         self.context
     }
 
-    fn run_turn(&mut self, user_text: &str, model: &ModelChoice, effort: &str, session: &Arc<Mutex<Session>>, emit: &Emit, cancel: &Arc<AtomicBool>, steering: &Steering) -> Result<()> {
+    fn run_turn(
+        &mut self,
+        user_text: &str,
+        model: &ModelChoice,
+        effort: &str,
+        session: &Arc<Mutex<Session>>,
+        emit: &Emit,
+        cancel: &Arc<AtomicBool>,
+        steering: &Steering,
+    ) -> Result<()> {
         cancel.store(false, Ordering::SeqCst);
         // Tried as Claude Code is believed to have it, then the other way if it says otherwise.
         let mut resume = self.known.unwrap_or(!self.earlier.is_empty());
         for _ in 0..2 {
-            let prompt = if resume { user_text.to_string() } else { with_earlier(&self.earlier, user_text) };
-            let run = self.run(&prompt, resume, model, effort, session, emit, cancel, Some(steering))?;
+            let prompt = if resume {
+                user_text.to_string()
+            } else {
+                with_earlier(&self.earlier, user_text)
+            };
+            let run = self.run(
+                &prompt,
+                resume,
+                model,
+                effort,
+                session,
+                emit,
+                cancel,
+                Some(steering),
+            )?;
             if run.missing && resume {
                 resume = false;
                 continue;
@@ -181,7 +309,14 @@ impl crate::External for Harness {
     }
 
     /// Have Claude Code summarize the conversation in place, as its /compact does.
-    fn compact(&mut self, model: &ModelChoice, effort: &str, session: &Arc<Mutex<Session>>, emit: &Emit, cancel: &Arc<AtomicBool>) -> Result<()> {
+    fn compact(
+        &mut self,
+        model: &ModelChoice,
+        effort: &str,
+        session: &Arc<Mutex<Session>>,
+        emit: &Emit,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<()> {
         if self.known == Some(false) && self.earlier.is_empty() {
             bail!("There is nothing to summarize yet");
         }
@@ -189,7 +324,9 @@ impl crate::External for Harness {
         emit(AgentEvent::Compacting);
         let run = self.run("/compact", true, model, effort, session, emit, cancel, None)?;
         if run.missing {
-            bail!("Claude Code has none of this conversation to summarize yet; it starts from what was said on the next turn");
+            bail!(
+                "Claude Code has none of this conversation to summarize yet; it starts from what was said on the next turn"
+            );
         }
         self.context = 0;
         finish(run, emit)
@@ -197,31 +334,90 @@ impl crate::External for Harness {
 }
 
 impl Harness {
-
     /// One run of `claude` on this conversation, with the board tools served for it.
     #[allow(clippy::too_many_arguments)]
-    fn run(&mut self, prompt: &str, resume: bool, model: &ModelChoice, effort: &str, session: &Arc<Mutex<Session>>, emit: &Emit, cancel: &Arc<AtomicBool>, steering: Option<&Steering>) -> Result<Run> {
+    fn run(
+        &mut self,
+        prompt: &str,
+        resume: bool,
+        model: &ModelChoice,
+        effort: &str,
+        session: &Arc<Mutex<Session>>,
+        emit: &Emit,
+        cancel: &Arc<AtomicBool>,
+        steering: Option<&Steering>,
+    ) -> Result<Run> {
         let dir = workdir()?;
         let exa = web::exa_key().is_some();
-        let research = Research { key: None, model: model.label().to_string() };
-        let server = McpServer::start(session.clone(), emit.clone(), research, dir.clone(), exa, crate::mcp::Pdfs::File(|path, title| format!("The pages ({title}) are saved as {}. Open that file with Read to see them as printed.", path.display())))?;
+        let research = Research {
+            key: None,
+            model: model.label().to_string(),
+        };
+        let server = McpServer::start(
+            session.clone(),
+            emit.clone(),
+            research,
+            dir.clone(),
+            exa,
+            crate::mcp::Pdfs::File(|path, title| {
+                format!(
+                    "The pages ({title}) are saved as {}. Open that file with Read to see them as printed.",
+                    path.display()
+                )
+            }),
+        )?;
         let system = {
-            let place = session.lock().map_err(|_| anyhow!("the design session is unavailable"))?.place.clone();
-            format!("{SYSTEM}{}{HARNESS_NOTE}", tools::memory_block(place.as_ref()))
+            let place = session
+                .lock()
+                .map_err(|_| anyhow!("the design session is unavailable"))?
+                .place
+                .clone();
+            format!(
+                "{SYSTEM}{}{HARNESS_NOTE}",
+                tools::memory_block(place.as_ref())
+            )
         };
         let mcp = json!({"mcpServers": {"mantis": {"type": "http", "url": server.url, "headers": {"Authorization": format!("Bearer {}", server.token)}}}});
         // Without an Exa key, searching is Claude Code's own.
-        let (builtin, allowed) = if exa { ("Read", "mcp__mantis") } else { ("Read,WebSearch", "mcp__mantis WebSearch") };
-        let mut command = Command::new(&self.claude);
+        let (builtin, allowed) = if exa {
+            ("Read", "mcp__mantis")
+        } else {
+            ("Read,WebSearch", "mcp__mantis WebSearch")
+        };
+        let mut command = command_for(&self.claude);
         command
             .current_dir(&dir)
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+            .args([
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+            ])
             .args(["--model", model.label(), "--effort", effort])
             // Only what Mantis gives it: none of the person's own settings, hooks, MCP servers or plugins.
-            .args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config", &mcp.to_string()])
-            .args(["--tools", builtin, "--allowedTools", allowed, "--permission-prompts", "none"])
+            .args([
+                "--setting-sources",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                &mcp.to_string(),
+            ])
+            .args([
+                "--tools",
+                builtin,
+                "--allowedTools",
+                allowed,
+                "--permission-prompts",
+                "none",
+            ])
             .args(["--system-prompt", &system])
-            .args([if resume { "--resume" } else { "--session-id" }, &self.session])
+            .args([
+                if resume { "--resume" } else { "--session-id" },
+                &self.session,
+            ])
             // Room for a board and for long CAD runs.
             .env("MAX_MCP_OUTPUT_TOKENS", "200000")
             .env("MCP_TOOL_TIMEOUT", "3600000")
@@ -231,17 +427,31 @@ impl Harness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         agent_home(&mut command);
-        let mut child = command.spawn().with_context(|| format!("could not start Claude Code at {}", self.claude.display()))?;
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("could not start Claude Code at {}", self.claude.display()))?;
         let mut stdin = child.stdin.take();
         let lines = lines_of(child.stdout.take().context("no output from Claude Code")?);
         let errors = Arc::new(Mutex::new(String::new()));
+        let (err_done_tx, err_done_rx) = mpsc::channel::<()>();
         if let Some(mut err) = child.stderr.take() {
             let errors = errors.clone();
             std::thread::spawn(move || {
-                let mut text = String::new();
-                let _ = err.read_to_string(&mut text);
-                *errors.lock().unwrap_or_else(|p| p.into_inner()) = text;
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = err.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    errors
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_str(&chunk);
+                }
+                let _ = err_done_tx.send(());
             });
+        } else {
+            let _ = err_done_tx.send(());
         }
         if let Some(input) = stdin.as_mut() {
             say(input, prompt)?;
@@ -265,7 +475,9 @@ impl Harness {
             }
             match lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
-                    let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
                     if stream.take(&message, emit, &mut run, &mut self.context) {
                         // Everything said has been answered: let it finish and exit.
                         stdin = None;
@@ -281,13 +493,24 @@ impl Harness {
         if run.stopped {
             return Ok(run);
         }
-        std::thread::sleep(Duration::from_millis(20));
-        let said = format!("{}\n{}", errors.lock().unwrap_or_else(|p| p.into_inner()), stream.errors.join("\n"));
+        let _ = err_done_rx.recv_timeout(Duration::from_secs(2));
+        let said = format!(
+            "{}\n{}",
+            errors.lock().unwrap_or_else(|p| p.into_inner()),
+            stream.errors.join("\n")
+        );
         run.missing = said.contains("No conversation found");
         run.in_use = said.contains("already in use");
         if !run.began && !run.missing && !run.in_use && run.failure.is_none() {
             let said = said.trim();
-            run.failure = Some(if said.is_empty() { format!("Claude Code stopped without answering ({})", status.map_or("no status".into(), |s| s.to_string())) } else { said.to_string() });
+            run.failure = Some(if said.is_empty() {
+                format!(
+                    "Claude Code stopped without answering ({})",
+                    status.map_or("no status".into(), |s| s.to_string())
+                )
+            } else {
+                said.to_string()
+            });
         }
         Ok(run)
     }
@@ -310,7 +533,9 @@ pub(crate) fn with_earlier(earlier: &[(bool, String)], text: &str) -> String {
     if earlier.is_empty() {
         return text.to_string();
     }
-    let mut out = String::from("[This conversation began before you joined it. What was said so far, without the tool calls behind it; the board itself is there to read:]\n\n");
+    let mut out = String::from(
+        "[This conversation began before you joined it. What was said so far, without the tool calls behind it; the board itself is there to read:]\n\n",
+    );
     for (user, said) in earlier {
         out.push_str(if *user { "User: " } else { "Engineer: " });
         out.push_str(said.trim());
@@ -388,17 +613,33 @@ impl Stream {
                 match e["type"].as_str().unwrap_or_default() {
                     "content_block_start" if e["content_block"]["type"] == "tool_use" => {
                         let block = &e["content_block"];
-                        emit(AgentEvent::ToolStart { id: block["id"].as_str().unwrap_or_default().into(), name: shown_name(block["name"].as_str().unwrap_or_default()) });
+                        emit(AgentEvent::ToolStart {
+                            id: block["id"].as_str().unwrap_or_default().into(),
+                            name: shown_name(block["name"].as_str().unwrap_or_default()),
+                        });
                     }
-                    "content_block_delta" => match e["delta"]["type"].as_str().unwrap_or_default() {
-                        "text_delta" => emit(AgentEvent::Text(e["delta"]["text"].as_str().unwrap_or_default().into())),
-                        "thinking_delta" => emit(AgentEvent::Thinking(e["delta"]["thinking"].as_str().unwrap_or_default().into())),
-                        _ => {}
-                    },
+                    "content_block_delta" => {
+                        match e["delta"]["type"].as_str().unwrap_or_default() {
+                            "text_delta" => emit(AgentEvent::Text(
+                                e["delta"]["text"].as_str().unwrap_or_default().into(),
+                            )),
+                            "thinking_delta" => emit(AgentEvent::Thinking(
+                                e["delta"]["thinking"].as_str().unwrap_or_default().into(),
+                            )),
+                            _ => {}
+                        }
+                    }
                     "message_delta" | "message_start" => {
-                        let usage = if e["type"] == "message_start" { &e["message"]["usage"] } else { &e["usage"] };
+                        let usage = if e["type"] == "message_start" {
+                            &e["message"]["usage"]
+                        } else {
+                            &e["usage"]
+                        };
                         let n = |k: &str| usage[k].as_u64().unwrap_or(0) as usize;
-                        let filled = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens") + n("output_tokens");
+                        let filled = n("input_tokens")
+                            + n("cache_read_input_tokens")
+                            + n("cache_creation_input_tokens")
+                            + n("output_tokens");
                         if filled > 0 {
                             *context = filled;
                         }
@@ -412,7 +653,10 @@ impl Stream {
                     if block["type"] == "tool_use" && !name.starts_with(PREFIX) {
                         let id = block["id"].as_str().unwrap_or_default().to_string();
                         self.builtin.insert(id, shown_name(name));
-                        emit(AgentEvent::ToolInput { name: shown_name(name), input: block["input"].clone() });
+                        emit(AgentEvent::ToolInput {
+                            name: shown_name(name),
+                            input: block["input"].clone(),
+                        });
                     }
                 }
             }
@@ -422,7 +666,11 @@ impl Stream {
                     && let Some(text) = content.as_str()
                 {
                     self.summary_next = false;
-                    let summary = text.split_once("Summary:").map_or(text, |(_, s)| s).trim().to_string();
+                    let summary = text
+                        .split_once("Summary:")
+                        .map_or(text, |(_, s)| s)
+                        .trim()
+                        .to_string();
                     emit(AgentEvent::Compacted { summary });
                     return false;
                 }
@@ -431,21 +679,50 @@ impl Stream {
                     if block["type"] != "tool_result" {
                         continue;
                     }
-                    let Some(name) = block["tool_use_id"].as_str().and_then(|id| self.builtin.remove(id)) else { continue };
+                    let Some(name) = block["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| self.builtin.remove(id))
+                    else {
+                        continue;
+                    };
                     let text = match &block["content"] {
                         Value::String(s) => s.clone(),
-                        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                        Value::Array(parts) => parts
+                            .iter()
+                            .filter_map(|p| p["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
                         _ => String::new(),
                     };
                     let ok = block["is_error"] != true;
-                    let summary = if ok { String::new() } else { text.chars().take(120).collect() };
-                    emit(AgentEvent::ToolDone { name, ok, summary, detail: text.chars().take(1600).collect() });
+                    let summary = if ok {
+                        String::new()
+                    } else {
+                        text.chars().take(120).collect()
+                    };
+                    emit(AgentEvent::ToolDone {
+                        name,
+                        ok,
+                        summary,
+                        detail: text.chars().take(1600).collect(),
+                    });
                 }
             }
             "result" => {
                 self.answered += 1;
                 if m["is_error"] == true {
-                    let said = m["result"].as_str().map(String::from).or_else(|| m["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))).unwrap_or_else(|| m["subtype"].as_str().unwrap_or("error").to_string());
+                    let said = m["result"]
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| {
+                            m["errors"].as_array().map(|e| {
+                                e.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            })
+                        })
+                        .unwrap_or_else(|| m["subtype"].as_str().unwrap_or("error").to_string());
                     self.errors.push(said.clone());
                     run.failure = Some(said);
                 } else {
@@ -461,7 +738,11 @@ impl Stream {
 
 fn friendly(raw: &str) -> String {
     let lower = raw.to_lowercase();
-    if lower.contains("/login") || lower.contains("not logged in") || lower.contains("invalid api key") || lower.contains("authentication") {
+    if lower.contains("/login")
+        || lower.contains("not logged in")
+        || lower.contains("invalid api key")
+        || lower.contains("authentication")
+    {
         "Claude Code is not signed in. Open Terminal, run `claude` and sign in with /login, then try again.".into()
     } else if lower.contains("limit") && (lower.contains("reset") || lower.contains("usage")) {
         format!("Claude Code says: {raw}")
@@ -498,18 +779,37 @@ mod tests {
         for line in &lines {
             assert!(!stream.take(line, &emit, &mut run, &mut context));
         }
-        assert!(stream.take(&json!({"type": "result", "subtype": "success", "is_error": false}), &emit, &mut run, &mut context));
+        assert!(stream.take(
+            &json!({"type": "result", "subtype": "success", "is_error": false}),
+            &emit,
+            &mut run,
+            &mut context
+        ));
         assert!(run.began && run.failure.is_none());
         assert_eq!(context, 1025);
         let events = events.lock().unwrap().clone();
         assert_eq!(
             events,
             vec![
-                AgentEvent::ToolStart { id: "t1".into(), name: "get_board".into() },
-                AgentEvent::ToolStart { id: "t2".into(), name: "web_search".into() },
+                AgentEvent::ToolStart {
+                    id: "t1".into(),
+                    name: "get_board".into()
+                },
+                AgentEvent::ToolStart {
+                    id: "t2".into(),
+                    name: "web_search".into()
+                },
                 // The board tool's own input and result come from the tool server, not from here.
-                AgentEvent::ToolInput { name: "web_search".into(), input: json!({"query": "ESP32 strapping"}) },
-                AgentEvent::ToolDone { name: "web_search".into(), ok: true, summary: String::new(), detail: "GPIO9 must be high".into() },
+                AgentEvent::ToolInput {
+                    name: "web_search".into(),
+                    input: json!({"query": "ESP32 strapping"})
+                },
+                AgentEvent::ToolDone {
+                    name: "web_search".into(),
+                    ok: true,
+                    summary: String::new(),
+                    detail: "GPIO9 must be high".into()
+                },
                 AgentEvent::Thinking("Hm.".into()),
                 AgentEvent::Text("Done.".into()),
             ]
@@ -520,11 +820,24 @@ mod tests {
         let s2 = sink.clone();
         let emit: Emit = Arc::new(move |e| s2.lock().unwrap().push(e));
         let (mut stream, mut run) = (Stream::default(), Run::default());
-        stream.take(&json!({"type": "system", "subtype": "status", "status": "compacting"}), &emit, &mut run, &mut context);
+        stream.take(
+            &json!({"type": "system", "subtype": "status", "status": "compacting"}),
+            &emit,
+            &mut run,
+            &mut context,
+        );
         stream.take(&json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"post_tokens": 900}}), &emit, &mut run, &mut context);
         stream.take(&json!({"type": "user", "message": {"content": "This session is being continued.\n\nSummary:\n1. A blue case."}}), &emit, &mut run, &mut context);
         assert!(stream.take(&json!({"type": "result", "is_error": true, "result": "You've hit your weekly limit · resets Dec 3"}), &emit, &mut run, &mut context));
-        assert_eq!(*sink.lock().unwrap(), vec![AgentEvent::Compacting, AgentEvent::Compacted { summary: "1. A blue case.".into() }]);
+        assert_eq!(
+            *sink.lock().unwrap(),
+            vec![
+                AgentEvent::Compacting,
+                AgentEvent::Compacted {
+                    summary: "1. A blue case.".into()
+                }
+            ]
+        );
         assert_eq!(context, 900);
         assert!(friendly(run.failure.as_deref().unwrap()).contains("weekly limit"));
     }
@@ -538,7 +851,10 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         let emit: Emit = Arc::new(move |e| sink.lock().unwrap().push(e));
-        let model = ModelChoice::new(crate::models::Provider::ClaudeCode, std::env::var("MANTIS_TEST_MODEL").unwrap_or("haiku".into()));
+        let model = ModelChoice::new(
+            crate::models::Provider::ClaudeCode,
+            std::env::var("MANTIS_TEST_MODEL").unwrap_or("haiku".into()),
+        );
         let (cancel, steering) = (Arc::new(AtomicBool::new(false)), Steering::default());
         let mut h = Harness::new(claude);
         let said = steering.clone();
@@ -546,22 +862,66 @@ mod tests {
             std::thread::sleep(Duration::from_secs(6));
             said.say("Also tell me the board's width in mm at the end.");
         });
-        h.run_turn("Add the ldo_3v3 block at x 17, y 15.5 with add_block, then say done. Do nothing else.", &model, "low", &session, &emit, &cancel, &steering).unwrap();
+        h.run_turn(
+            "Add the ldo_3v3 block at x 17, y 15.5 with add_block, then say done. Do nothing else.",
+            &model,
+            "low",
+            &session,
+            &emit,
+            &cancel,
+            &steering,
+        )
+        .unwrap();
         assert_eq!(session.lock().unwrap().board.blocks.len(), 1);
-        h.run_turn("Which block did you add? Answer in three words.", &model, "low", &session, &emit, &cancel, &steering).unwrap();
+        h.run_turn(
+            "Which block did you add? Answer in three words.",
+            &model,
+            "low",
+            &session,
+            &emit,
+            &cancel,
+            &steering,
+        )
+        .unwrap();
         let events = events.lock().unwrap();
-        let text: String = events.iter().filter_map(|e| if let AgentEvent::Text(t) = e { Some(t.as_str()) } else { None }).collect();
+        let text: String = events
+            .iter()
+            .filter_map(|e| {
+                if let AgentEvent::Text(t) = e {
+                    Some(t.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
         eprintln!("{events:#?}");
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolDone { name, ok: true, .. } if name == "add_block")));
-        assert!(text.to_lowercase().contains("ldo") || text.contains("3.3") || text.contains("3V3"), "{text}");
-        assert_eq!(events.iter().filter(|e| matches!(e, AgentEvent::Done)).count(), 2);
+        assert!(events.iter().any(
+            |e| matches!(e, AgentEvent::ToolDone { name, ok: true, .. } if name == "add_block")
+        ));
+        assert!(
+            text.to_lowercase().contains("ldo") || text.contains("3.3") || text.contains("3V3"),
+            "{text}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, AgentEvent::Done))
+                .count(),
+            2
+        );
     }
 
     #[test]
     fn a_conversation_claude_code_does_not_have_is_given_what_was_said() {
         assert_eq!(with_earlier(&[], "hi"), "hi");
-        let text = with_earlier(&[(true, "make a supply".into()), (false, "Built it.".into())], "now route it");
-        assert!(text.contains("User: make a supply\n\nEngineer: Built it.") && text.ends_with("now route it"));
+        let text = with_earlier(
+            &[(true, "make a supply".into()), (false, "Built it.".into())],
+            "now route it",
+        );
+        assert!(
+            text.contains("User: make a supply\n\nEngineer: Built it.")
+                && text.ends_with("now route it")
+        );
         let mut h = Harness::new(PathBuf::from("/bin/false"));
         h.conversation("019ad0e2-7c3a-7d7e-9b1f-2a3b4c5d6e7f");
         assert_eq!(h.session, "019ad0e2-7c3a-7d7e-9b1f-2a3b4c5d6e7f");

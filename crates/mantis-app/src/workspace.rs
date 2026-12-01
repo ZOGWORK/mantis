@@ -1538,10 +1538,7 @@ impl Workspace {
                 Some(id) => crate::snapshot::capture(id, &path),
                 None => Err(anyhow::anyhow!("no window id")),
             };
-            let mut used: libc::rusage = unsafe { std::mem::zeroed() };
-            // SAFETY: the pointer is to a live rusage, which getrusage fills in.
-            unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut used) };
-            let cpu = (used.ru_utime.tv_sec + used.ru_stime.tv_sec) as f64 * 1000. + (used.ru_utime.tv_usec + used.ru_stime.tv_usec) as f64 / 1000.;
+            let cpu = process_cpu_ms();
             let (worst, long) = stalls.get();
             println!(
                 "interface: longest stall {worst:.0} ms, {long} over 50 ms, {} frames built, slowest {:.1} ms, {cpu:.0} ms of processor time",
@@ -1558,7 +1555,37 @@ impl Workspace {
         })
         .detach();
     }
+}
 
+fn process_cpu_ms() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut used) };
+        (used.ru_utime.tv_sec + used.ru_stime.tv_sec) as f64 * 1000. + (used.ru_utime.tv_usec + used.ru_stime.tv_usec) as f64 / 1000.
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let mut creation = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let mut exit = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user) };
+        if ok == 0 {
+            return 0.0;
+        }
+        let to_ms = |ft: FILETIME| (((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)) as f64 / 10_000.0;
+        to_ms(kernel) + to_ms(user)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        0.0
+    }
+}
+
+impl Workspace {
     /// Test hook: `MANTIS_DO` presses things as a person would, once the first frame is up.
     /// Steps are separated by `;`: `click@x,y` and `rclick@x,y` in window points from the top
     /// left, `rclick@REF` on a component where it is drawn, `item@n` for the nth row of the menu

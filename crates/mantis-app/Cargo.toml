@@ -12,7 +12,6 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
-libc = "0.2"
 serde_json.workspace = true
 image.workspace = true
 gpui = "0.2.2"
@@ -20,7 +19,6 @@ gpui = "0.2.2"
 mantis-ui = { git = "https://github.com/GrowlyX/mantis-ui", rev = "0cc449c5b9b8c8f37f85f88f67a5371311cbff36" }
 futures = "0.3"
 smallvec = "1"
-core-graphics = "0.24"
 raw-window-handle = "0.6"
 mantis-core.workspace = true
 mantis-cad.workspace = true
@@ -31,3 +29,21 @@ mantis-render.workspace = true
 mantis-agent.workspace = true
 mantis-store.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }

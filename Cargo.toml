@@ -42,3 +42,7 @@ opt-level = 3
 # aisdk with one patch: tool results can carry images. See vendor/aisdk/MANTIS.md.
 [patch.crates-io]
 aisdk = { path = "vendor/aisdk" }
+
+# Local compatibility crate for the private mantis-ui design kit.
+[patch."https://github.com/GrowlyX/mantis-ui"]
+mantis-ui = { path = "vendor/mantis-ui" }

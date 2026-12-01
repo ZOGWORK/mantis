@@ -88,13 +88,34 @@ pub fn find_program(name: &str, env: &str, key: &str) -> Option<PathBuf> {
         let path = PathBuf::from(path);
         return crate::harness::runnable(&path).then_some(path);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = mantis_core::paths::user_home();
     let mut places: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if let Some(home) = &home {
-        places.extend([home.join(".local/bin"), home.join(".npm-global/bin"), home.join(".bun/bin"), home.join(".cargo/bin")]);
+        places.extend([home.join(".local/bin"), home.join(".claude/local"), home.join(".npm-global/bin"), home.join(".bun/bin"), home.join(".cargo/bin")]);
     }
-    places.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    places.into_iter().map(|dir| dir.join(name)).find(|p| crate::harness::runnable(p))
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            places.push(appdata.join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            places.push(local.join("Programs"));
+        }
+        for dir in places {
+            for ext in ["exe", "cmd", "bat"] {
+                let cand = dir.join(format!("{name}.{ext}"));
+                if crate::harness::runnable(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        places.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        places.into_iter().map(|dir| dir.join(name)).find(|p| crate::harness::runnable(p))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

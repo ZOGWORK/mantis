@@ -3,7 +3,9 @@
 //! [`run_tool`] as the API path, so the board moves as it does there.
 
 use crate::{Emit, Research, Session, run_tool, tools};
-use anyhow::{Context, Result, anyhow, bail};
+#[cfg(target_os = "macos")]
+use anyhow::bail;
+use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -189,8 +191,9 @@ fn content(served: &Served, result: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Each page of a PDF as a PNG 1600 pixels across, drawn by Quick Look, which every Mac
-/// has and which draws text sharply. `stem` is where the work files go.
+/// Each page of a PDF as a PNG 1600 pixels across. Uses Quick Look on macOS, or
+/// pure-Rust `hayro` PDF rasterization on other platforms. `stem` is where the work files go.
+#[cfg(target_os = "macos")]
 fn page_pictures(bytes: &[u8], stem: &Path) -> Result<Vec<Vec<u8>>> {
     let count = mantis_fab::models::pdf_page_count(bytes)?;
     let dir = stem.with_extension("d");
@@ -199,7 +202,14 @@ fn page_pictures(bytes: &[u8], stem: &Path) -> Result<Vec<Vec<u8>>> {
     for page in 1..=count {
         let one = dir.join(format!("p{page}.pdf"));
         std::fs::write(&one, mantis_fab::models::pdf_extract_pages(bytes, &[page])?)?;
-        let status = std::process::Command::new("/usr/bin/qlmanage").args(["-t", "-s", "1600", "-o"]).arg(&dir).arg(&one).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().context("Quick Look could not be run")?;
+        let status = std::process::Command::new("/usr/bin/qlmanage")
+            .args(["-t", "-s", "1600", "-o"])
+            .arg(&dir)
+            .arg(&one)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .context("Quick Look could not be run")?;
         let png = dir.join(format!("p{page}.pdf.png"));
         if !status.success() || !png.exists() {
             bail!("Quick Look could not draw page {page}");
@@ -207,6 +217,39 @@ fn page_pictures(bytes: &[u8], stem: &Path) -> Result<Vec<Vec<u8>>> {
         pictures.push(std::fs::read(&png)?);
     }
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(pictures)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn page_pictures(bytes: &[u8], _stem: &Path) -> Result<Vec<Vec<u8>>> {
+    use hayro::hayro_interpret::InterpreterSettings;
+    use hayro::hayro_syntax::Pdf;
+    use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+
+    let pdf = Pdf::new(std::sync::Arc::new(bytes.to_vec()))
+        .map_err(|e| anyhow::anyhow!("could not open PDF: {e:?}"))?;
+    let cache = RenderCache::new();
+    let interp = InterpreterSettings::default();
+    let rsettings = RenderSettings::default();
+    let mut pictures = Vec::new();
+    for page in pdf.pages().iter() {
+        let (w, h) = page.render_dimensions();
+        let max_dim = w.max(h).max(1.0);
+        let scale = 1600.0 / max_dim;
+        let pixmap = render(
+            page,
+            &cache,
+            &interp,
+            &rsettings,
+            &PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+            },
+        );
+        let png = pixmap.into_png().map_err(|e| anyhow::anyhow!("could not encode PDF page PNG: {e:?}"))?;
+        pictures.push(png);
+    }
     Ok(pictures)
 }
 

@@ -25,7 +25,7 @@ pub struct Store {
 
 /// Where the app's own store keeps its file.
 fn database() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Library/Application Support/Mantis/mantis.db")
+    mantis_core::paths::app_data_dir().join("mantis.db")
 }
 
 impl Store {

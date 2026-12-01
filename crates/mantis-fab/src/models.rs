@@ -9,8 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub fn cache_dir(kind: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    home.join("Library/Caches/Mantis").join(kind)
+    mantis_core::paths::cache_dir().join(kind)
 }
 
 fn safe(id: &str) -> Result<&str> {
