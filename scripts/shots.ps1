@@ -23,12 +23,22 @@ foreach ($var in @("PATH", "MANTIS_SNAPSHOT", "MANTIS_STATE", "MANTIS_SIZE", "MA
     $savedEnv[$var] = [Environment]::GetEnvironmentVariable($var, "Process")
 }
 
-New-Item -ItemType Directory -Force -Path $resolvedOutDir | Out-Null
-$OutFile = Join-Path $resolvedOutDir $Name
-$tmpOut = Join-Path $resolvedOutDir (".tmp-" + [guid]::NewGuid().ToString("N") + "-" + (Split-Path -Leaf $Name))
+$OutFile = [System.IO.Path]::GetFullPath((Join-Path $resolvedOutDir $Name))
+$outParent = Split-Path -Parent $OutFile
+New-Item -ItemType Directory -Force -Path $outParent | Out-Null
+$tmpOut = Join-Path $outParent (".tmp-" + [guid]::NewGuid().ToString("N") + "-" + (Split-Path -Leaf $OutFile))
+$lockStream = $null
 $proc = $null
 
 try {
+    $lockPath = "$OutFile.lock"
+    $lockStream = [System.IO.File]::Open(
+        $lockPath,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+    )
+
     Set-Location $RepoRoot
     . (Join-Path $PSScriptRoot "env.ps1")
 
@@ -63,14 +73,16 @@ try {
         try {
             if (-not $proc.HasExited) {
                 $proc.Kill()
-                $proc.WaitForExit()
+                if (-not $proc.WaitForExit(5000)) {
+                    $killNote = " (process $($proc.Id) did not exit within 5s after Kill)"
+                }
             }
         } catch {
             $killNote = " (and failed to terminate process $($proc.Id): $($_.Exception.Message))"
         }
         throw "mantis.exe timed out after $TimeoutSeconds seconds while capturing $OutFile$killNote"
     }
-    $proc.WaitForExit()
+    [void]$proc.WaitForExit(5000)
     if ($proc.ExitCode -ne 0) {
         throw "mantis.exe exited with code $($proc.ExitCode)"
     }
@@ -86,7 +98,7 @@ try {
     if ($null -ne $proc -and -not $proc.HasExited) {
         try {
             $proc.Kill()
-            $proc.WaitForExit()
+            [void]$proc.WaitForExit(5000)
         } catch {
         }
     }
@@ -99,6 +111,9 @@ try {
         } else {
             Set-Item "Env:$($entry.Key)" $entry.Value
         }
+    }
+    if ($null -ne $lockStream) {
+        $lockStream.Dispose()
     }
     Set-Location $prevLocation
 }

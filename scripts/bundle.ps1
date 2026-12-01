@@ -60,6 +60,8 @@ try {
     $ZipPath = Join-Path $resolvedOutDir "Mantis-windows-x64.zip"
     $backupStage = Join-Path $tmpRoot "prev-stage"
     $backupZip = Join-Path $tmpRoot "prev.zip"
+    $publishedStage = $false
+    $publishedZip = $false
 
     try {
         if (Test-Path $Stage) {
@@ -69,28 +71,30 @@ try {
             Move-Item -Path $ZipPath -Destination $backupZip
         }
         Move-Item -Path $tmpStage -Destination $Stage
+        $publishedStage = $true
         Move-Item -Path $tmpZip -Destination $ZipPath
+        $publishedZip = $true
     } catch {
         $restoreOk = $true
-        if (Test-Path $backupStage) {
-            try {
-                if (Test-Path $Stage) {
-                    Remove-Item -Recurse -Force $Stage
-                }
+        try {
+            if ($publishedStage -and (Test-Path $Stage)) {
+                Remove-Item -Recurse -Force $Stage
+            }
+            if (Test-Path $backupStage) {
                 Move-Item -Path $backupStage -Destination $Stage
-            } catch {
-                $restoreOk = $false
             }
+        } catch {
+            $restoreOk = $false
         }
-        if (Test-Path $backupZip) {
-            try {
-                if (Test-Path $ZipPath) {
-                    Remove-Item -Force $ZipPath
-                }
-                Move-Item -Path $backupZip -Destination $ZipPath
-            } catch {
-                $restoreOk = $false
+        try {
+            if ($publishedZip -and (Test-Path $ZipPath)) {
+                Remove-Item -Force $ZipPath
             }
+            if (Test-Path $backupZip) {
+                Move-Item -Path $backupZip -Destination $ZipPath
+            }
+        } catch {
+            $restoreOk = $false
         }
         if (-not $restoreOk) {
             $cleanupTemp = $false
@@ -103,11 +107,11 @@ try {
     Write-Host "Bundled archive: $ZipPath"
 } finally {
     $env:PATH = $prevPath
-    Set-Location $prevLocation
     if ($cleanupTemp -and (Test-Path $tmpRoot)) {
         Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
     }
     if ($null -ne $lockStream) {
         $lockStream.Dispose()
     }
+    Set-Location $prevLocation
 }
