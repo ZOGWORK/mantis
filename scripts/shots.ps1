@@ -13,6 +13,11 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $prevLocation = Get-Location
+
+if ([string]::IsNullOrWhiteSpace($Name) -or ([System.IO.Path]::GetExtension($Name) -ine ".png") -or [string]::IsNullOrWhiteSpace([System.IO.Path]::GetFileNameWithoutExtension($Name))) {
+    throw "Screenshot -Name '$Name' must be a filename ending in .png (for example, shot.png)."
+}
+
 $resolvedOutDir = if ([System.IO.Path]::IsPathRooted($OutDir)) {
     [System.IO.Path]::GetFullPath($OutDir)
 } else {
@@ -26,12 +31,14 @@ foreach ($var in @("PATH", "MANTIS_SNAPSHOT", "MANTIS_STATE", "MANTIS_SIZE", "MA
 
 $OutFile = [System.IO.Path]::GetFullPath((Join-Path $resolvedOutDir $Name))
 $outParent = Split-Path -Parent $OutFile
-New-Item -ItemType Directory -Force -Path $outParent | Out-Null
+[System.IO.Directory]::CreateDirectory($outParent) | Out-Null
 $tmpOut = Join-Path $outParent (".tmp-" + [guid]::NewGuid().ToString("N") + "-" + (Split-Path -Leaf $OutFile))
+$pidPath = "$OutFile.pid"
 $lockStream = $null
 $proc = $null
+$ownsPidFile = $false
+$orphanRunning = $false
 $preserveTmp = $false
-$keepLockHeld = $false
 
 try {
     $lockPath = "$OutFile.lock"
@@ -41,6 +48,33 @@ try {
         [System.IO.FileAccess]::ReadWrite,
         [System.IO.FileShare]::None
     )
+
+    if (Test-Path -LiteralPath $pidPath) {
+        $marker = ([System.IO.File]::ReadAllText($pidPath)).Trim()
+        $parts = $marker -split "\|", 2
+        $oldPid = 0
+        $oldStartTicks = [int64]0
+        if ([int]::TryParse($parts[0], [ref]$oldPid) -and $oldPid -gt 0) {
+            if ($parts.Count -gt 1) {
+                [void][int64]::TryParse($parts[1], [ref]$oldStartTicks)
+            }
+            $existing = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+            if ($null -ne $existing -and -not $existing.HasExited -and $existing.ProcessName -eq "mantis") {
+                $sameInstance = $true
+                if ($oldStartTicks -gt 0) {
+                    try {
+                        $sameInstance = ($existing.StartTime.ToFileTimeUtc() -eq $oldStartTicks)
+                    } catch {
+                        $sameInstance = $false
+                    }
+                }
+                if ($sameInstance) {
+                    throw "Previous mantis.exe capture process (PID $oldPid) for $OutFile is still running; terminate it before rerunning."
+                }
+            }
+        }
+        Remove-Item -LiteralPath $pidPath -Force -ErrorAction Stop
+    }
 
     Set-Location $RepoRoot
     . (Join-Path $PSScriptRoot "env.ps1")
@@ -55,7 +89,7 @@ try {
     }
     $targetDir = ($metaJson | ConvertFrom-Json).target_directory
     $Exe = Join-Path (Join-Path $targetDir "release") "mantis.exe"
-    if (-not (Test-Path $Exe)) {
+    if (-not (Test-Path -LiteralPath $Exe)) {
         throw "mantis.exe not found at $Exe"
     }
 
@@ -70,6 +104,17 @@ try {
 
     $proc = Start-Process -FilePath $Exe -NoNewWindow -PassThru
     $null = $proc.Handle
+    $procStartTicks = [int64]0
+    try {
+        if (-not $proc.HasExited) {
+            $procStartTicks = $proc.StartTime.ToFileTimeUtc()
+        }
+    } catch {
+        $procStartTicks = [int64]0
+    }
+    [System.IO.File]::WriteAllText($pidPath, "$($proc.Id)|$procStartTicks")
+    $ownsPidFile = $true
+
     $timeoutMs = $TimeoutSeconds * 1000
     if (-not $proc.WaitForExit($timeoutMs)) {
         $killNote = ""
@@ -91,12 +136,12 @@ try {
     if ($proc.ExitCode -ne 0) {
         throw "mantis.exe exited with code $($proc.ExitCode)"
     }
-    if (-not (Test-Path $tmpOut)) {
+    if (-not (Test-Path -LiteralPath $tmpOut)) {
         throw "Snapshot was not created at $tmpOut"
     }
 
     try {
-        Move-Item -Force -Path $tmpOut -Destination $OutFile
+        Move-Item -Force -LiteralPath $tmpOut -Destination $OutFile
     } catch {
         $preserveTmp = $true
         Write-Warning "Failed to publish screenshot to ${OutFile}; preserved capture at $tmpOut"
@@ -110,22 +155,29 @@ try {
         try {
             $proc.Kill()
             if (-not $proc.WaitForExit(5000)) {
+                $orphanRunning = $true
                 $preserveTmp = $true
-                $keepLockHeld = $true
-                Write-Warning "mantis.exe (PID $($proc.Id)) is still running; preserving $tmpOut and keeping lock"
+                Write-Warning "mantis.exe (PID $($proc.Id)) is still running; recorded PID in $pidPath to block reruns and preserved $tmpOut"
             }
         } catch {
             $proc.Refresh()
             if (-not $proc.HasExited) {
+                $orphanRunning = $true
                 $preserveTmp = $true
-                $keepLockHeld = $true
-                Write-Warning "Failed to terminate mantis.exe (PID $($proc.Id)): $($_.Exception.Message); preserving $tmpOut"
+                Write-Warning "Failed to terminate mantis.exe (PID $($proc.Id)): $($_.Exception.Message); recorded PID in $pidPath and preserved $tmpOut"
             }
         }
     }
-    if (-not $preserveTmp -and (Test-Path $tmpOut)) {
+    if ($ownsPidFile -and -not $orphanRunning -and (Test-Path -LiteralPath $pidPath)) {
         try {
-            Remove-Item -Force $tmpOut -ErrorAction Stop
+            Remove-Item -LiteralPath $pidPath -Force -ErrorAction Stop
+        } catch {
+            Write-Warning "Failed to remove screenshot PID marker at ${pidPath}: $($_.Exception.Message)"
+        }
+    }
+    if (-not $preserveTmp -and (Test-Path -LiteralPath $tmpOut)) {
+        try {
+            Remove-Item -LiteralPath $tmpOut -Force -ErrorAction Stop
         } catch {
             Write-Warning "Failed to remove temporary screenshot at ${tmpOut}: $($_.Exception.Message)"
         }
@@ -137,7 +189,7 @@ try {
             Set-Item "Env:$($entry.Key)" $entry.Value
         }
     }
-    if (-not $keepLockHeld -and $null -ne $lockStream) {
+    if ($null -ne $lockStream) {
         $lockStream.Dispose()
     }
     Set-Location $prevLocation

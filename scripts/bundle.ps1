@@ -15,7 +15,7 @@ $resolvedOutDir = if ([System.IO.Path]::IsPathRooted($OutDir)) {
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $OutDir))
 }
-New-Item -ItemType Directory -Force -Path $resolvedOutDir | Out-Null
+[System.IO.Directory]::CreateDirectory($resolvedOutDir) | Out-Null
 $tmpRoot = Join-Path $resolvedOutDir (".mantis-bundle-" + [guid]::NewGuid().ToString("N"))
 $cleanupTemp = $true
 $lockStream = $null
@@ -45,16 +45,22 @@ try {
 
     $tmpStage = Join-Path $tmpRoot "Mantis-windows-x64"
     $tmpZip = Join-Path $tmpRoot "Mantis-windows-x64.zip"
-    New-Item -ItemType Directory -Force -Path $tmpStage | Out-Null
+    [System.IO.Directory]::CreateDirectory($tmpStage) | Out-Null
 
-    Copy-Item (Join-Path $ReleaseDir "mantis.exe") $tmpStage
-    Copy-Item (Join-Path $ReleaseDir "mantis-cli.exe") $tmpStage
-    Copy-Item (Join-Path $ReleaseDir "mantis-server.exe") $tmpStage
-    if (Test-Path "README.md") {
-        Copy-Item "README.md" $tmpStage
+    Copy-Item -LiteralPath (Join-Path $ReleaseDir "mantis.exe") -Destination $tmpStage
+    Copy-Item -LiteralPath (Join-Path $ReleaseDir "mantis-cli.exe") -Destination $tmpStage
+    Copy-Item -LiteralPath (Join-Path $ReleaseDir "mantis-server.exe") -Destination $tmpStage
+    if (Test-Path -LiteralPath "README.md") {
+        Copy-Item -LiteralPath "README.md" -Destination $tmpStage
     }
 
-    Compress-Archive -Path "$tmpStage\*" -DestinationPath $tmpZip
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory(
+        $tmpStage,
+        $tmpZip,
+        [System.IO.Compression.CompressionLevel]::Optimal,
+        $false
+    )
 
     $Stage = Join-Path $resolvedOutDir "Mantis-windows-x64"
     $ZipPath = Join-Path $resolvedOutDir "Mantis-windows-x64.zip"
@@ -64,34 +70,34 @@ try {
     $publishedZip = $false
 
     try {
-        if (Test-Path $Stage) {
-            Move-Item -Path $Stage -Destination $backupStage
+        if (Test-Path -LiteralPath $Stage) {
+            Move-Item -LiteralPath $Stage -Destination $backupStage
         }
-        if (Test-Path $ZipPath) {
-            Move-Item -Path $ZipPath -Destination $backupZip
+        if (Test-Path -LiteralPath $ZipPath) {
+            Move-Item -LiteralPath $ZipPath -Destination $backupZip
         }
-        Move-Item -Path $tmpStage -Destination $Stage
+        Move-Item -LiteralPath $tmpStage -Destination $Stage
         $publishedStage = $true
-        Move-Item -Path $tmpZip -Destination $ZipPath
+        Move-Item -LiteralPath $tmpZip -Destination $ZipPath
         $publishedZip = $true
     } catch {
         $restoreOk = $true
         try {
-            if ($publishedStage -and (Test-Path $Stage)) {
-                Remove-Item -Recurse -Force $Stage
+            if ($publishedStage -and (Test-Path -LiteralPath $Stage)) {
+                Remove-Item -LiteralPath $Stage -Recurse -Force
             }
-            if (Test-Path $backupStage) {
-                Move-Item -Path $backupStage -Destination $Stage
+            if (Test-Path -LiteralPath $backupStage) {
+                Move-Item -LiteralPath $backupStage -Destination $Stage
             }
         } catch {
             $restoreOk = $false
         }
         try {
-            if ($publishedZip -and (Test-Path $ZipPath)) {
-                Remove-Item -Force $ZipPath
+            if ($publishedZip -and (Test-Path -LiteralPath $ZipPath)) {
+                Remove-Item -LiteralPath $ZipPath -Force
             }
-            if (Test-Path $backupZip) {
-                Move-Item -Path $backupZip -Destination $ZipPath
+            if (Test-Path -LiteralPath $backupZip) {
+                Move-Item -LiteralPath $backupZip -Destination $ZipPath
             }
         } catch {
             $restoreOk = $false
@@ -107,9 +113,9 @@ try {
     Write-Host "Bundled archive: $ZipPath"
 } finally {
     $env:PATH = $prevPath
-    if ($cleanupTemp -and (Test-Path $tmpRoot)) {
+    if ($cleanupTemp -and (Test-Path -LiteralPath $tmpRoot)) {
         try {
-            Remove-Item -Recurse -Force $tmpRoot -ErrorAction Stop
+            Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction Stop
         } catch {
             Write-Warning "Failed to remove temporary bundle directory at ${tmpRoot}: $($_.Exception.Message)"
         }
