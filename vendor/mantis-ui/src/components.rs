@@ -1297,6 +1297,24 @@ impl Slider {
     }
 }
 
+fn slider_value(b: gpui::Bounds<Pixels>, x: Pixels, min: f32, max: f32, step: f32) -> f32 {
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    let w = f32::from(b.size.width).max(1.0);
+    let rel = ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+    if rel <= 0.0 {
+        return min;
+    }
+    if rel >= 1.0 {
+        return max;
+    }
+    let mut val = min + rel * (max - min);
+    if step > 0.0 {
+        let dir = if max >= min { 1.0 } else { -1.0 };
+        val = min + ((val - min).abs() / step).round() * step * dir;
+    }
+    val.clamp(lo, hi)
+}
+
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::Theme::of(cx);
@@ -1371,18 +1389,10 @@ impl RenderOnce for Slider {
             let drag_out = drag_state;
             let bounds_move = bounds_state.clone();
             let cb_move = cb.clone();
-            let slider_val = move |b: gpui::Bounds<Pixels>, x: Pixels| {
-                let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-                let w = f32::from(b.size.width).max(1.0);
-                let rel = ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
-                let mut val = min + rel * (max - min);
-                if step > 0.0 {
-                    val = min + ((val - min) / step).round() * step;
-                }
-                val.clamp(lo, hi)
-            };
-            let compute = move |x: Pixels, cx: &App| slider_val(*bounds_state.read(cx), x);
-            let compute_move = move |x: Pixels, cx: &App| slider_val(*bounds_move.read(cx), x);
+            let compute =
+                move |x: Pixels, cx: &App| slider_value(*bounds_state.read(cx), x, min, max, step);
+            let compute_move =
+                move |x: Pixels, cx: &App| slider_value(*bounds_move.read(cx), x, min, max, step);
             el = el
                 .on_mouse_down(gpui::MouseButton::Left, move |ev, window, cx| {
                     drag_down.update(cx, |d, _| *d = true);
@@ -2938,5 +2948,22 @@ impl RenderOnce for Popover {
             );
         }
         d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_reaches_unaligned_endpoints() {
+        let bounds = gpui::Bounds::new(
+            gpui::Point::new(px(10.), px(0.)),
+            gpui::Size::new(px(100.), px(20.)),
+        );
+        assert_eq!(slider_value(bounds, px(10.), 0.0, 10.0, 3.0), 0.0);
+        assert_eq!(slider_value(bounds, px(110.), 0.0, 10.0, 3.0), 10.0);
+        assert_eq!(slider_value(bounds, px(60.), 0.0, 10.0, 3.0), 6.0);
+        assert_eq!(slider_value(bounds, px(110.), 10.0, -10.0, 7.0), -10.0);
     }
 }
