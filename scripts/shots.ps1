@@ -6,6 +6,7 @@ param(
     [string]$Do = "",
     [string]$OutDir = (Join-Path $env:TEMP "mantis-shots"),
     [string]$Name = "shot.png",
+    [ValidateRange(1, 3600)]
     [int]$TimeoutSeconds = 120
 )
 
@@ -29,6 +30,8 @@ New-Item -ItemType Directory -Force -Path $outParent | Out-Null
 $tmpOut = Join-Path $outParent (".tmp-" + [guid]::NewGuid().ToString("N") + "-" + (Split-Path -Leaf $OutFile))
 $lockStream = $null
 $proc = $null
+$preserveTmp = $false
+$keepLockHeld = $false
 
 try {
     $lockPath = "$OutFile.lock"
@@ -67,7 +70,7 @@ try {
 
     $proc = Start-Process -FilePath $Exe -NoNewWindow -PassThru
     $null = $proc.Handle
-    $timeoutMs = [Math]::Max(1, $TimeoutSeconds) * 1000
+    $timeoutMs = $TimeoutSeconds * 1000
     if (-not $proc.WaitForExit($timeoutMs)) {
         $killNote = ""
         try {
@@ -82,7 +85,9 @@ try {
         }
         throw "mantis.exe timed out after $TimeoutSeconds seconds while capturing $OutFile$killNote"
     }
-    [void]$proc.WaitForExit(5000)
+    if (-not $proc.WaitForExit(5000)) {
+        throw "mantis.exe (PID $($proc.Id)) did not finalize exit within 5s"
+    }
     if ($proc.ExitCode -ne 0) {
         throw "mantis.exe exited with code $($proc.ExitCode)"
     }
@@ -90,7 +95,13 @@ try {
         throw "Snapshot was not created at $tmpOut"
     }
 
-    Move-Item -Force -Path $tmpOut -Destination $OutFile
+    try {
+        Move-Item -Force -Path $tmpOut -Destination $OutFile
+    } catch {
+        $preserveTmp = $true
+        Write-Warning "Failed to publish screenshot to ${OutFile}; preserved capture at $tmpOut"
+        throw
+    }
 
     Write-Host "Captured: $OutFile"
     Write-Host "Attach to PR with: gh pr create --attach '$OutFile#Mantis Windows ($State)'"
@@ -98,12 +109,26 @@ try {
     if ($null -ne $proc -and -not $proc.HasExited) {
         try {
             $proc.Kill()
-            [void]$proc.WaitForExit(5000)
+            if (-not $proc.WaitForExit(5000)) {
+                $preserveTmp = $true
+                $keepLockHeld = $true
+                Write-Warning "mantis.exe (PID $($proc.Id)) is still running; preserving $tmpOut and keeping lock"
+            }
         } catch {
+            $proc.Refresh()
+            if (-not $proc.HasExited) {
+                $preserveTmp = $true
+                $keepLockHeld = $true
+                Write-Warning "Failed to terminate mantis.exe (PID $($proc.Id)): $($_.Exception.Message); preserving $tmpOut"
+            }
         }
     }
-    if (Test-Path $tmpOut) {
-        Remove-Item -Force $tmpOut -ErrorAction SilentlyContinue
+    if (-not $preserveTmp -and (Test-Path $tmpOut)) {
+        try {
+            Remove-Item -Force $tmpOut -ErrorAction Stop
+        } catch {
+            Write-Warning "Failed to remove temporary screenshot at ${tmpOut}: $($_.Exception.Message)"
+        }
     }
     foreach ($entry in $savedEnv.GetEnumerator()) {
         if ($null -eq $entry.Value) {
@@ -112,7 +137,7 @@ try {
             Set-Item "Env:$($entry.Key)" $entry.Value
         }
     }
-    if ($null -ne $lockStream) {
+    if (-not $keepLockHeld -and $null -ne $lockStream) {
         $lockStream.Dispose()
     }
     Set-Location $prevLocation

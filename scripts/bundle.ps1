@@ -108,7 +108,11 @@ try {
 } finally {
     $env:PATH = $prevPath
     if ($cleanupTemp -and (Test-Path $tmpRoot)) {
-        Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
+        try {
+            Remove-Item -Recurse -Force $tmpRoot -ErrorAction Stop
+        } catch {
+            Write-Warning "Failed to remove temporary bundle directory at ${tmpRoot}: $($_.Exception.Message)"
+        }
     }
     if ($null -ne $lockStream) {
         $lockStream.Dispose()
