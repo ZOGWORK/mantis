@@ -15,9 +15,20 @@ $resolvedOutDir = if ([System.IO.Path]::IsPathRooted($OutDir)) {
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $OutDir))
 }
-$tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("mantis-bundle-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $resolvedOutDir | Out-Null
+$tmpRoot = Join-Path $resolvedOutDir (".mantis-bundle-" + [guid]::NewGuid().ToString("N"))
+$cleanupTemp = $true
+$lockStream = $null
 
 try {
+    $lockPath = Join-Path $resolvedOutDir ".mantis-bundle.lock"
+    $lockStream = [System.IO.File]::Open(
+        $lockPath,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+    )
+
     Set-Location $RepoRoot
     . (Join-Path $PSScriptRoot "env.ps1")
 
@@ -45,34 +56,45 @@ try {
 
     Compress-Archive -Path "$tmpStage\*" -DestinationPath $tmpZip
 
-    New-Item -ItemType Directory -Force -Path $resolvedOutDir | Out-Null
     $Stage = Join-Path $resolvedOutDir "Mantis-windows-x64"
     $ZipPath = Join-Path $resolvedOutDir "Mantis-windows-x64.zip"
     $backupStage = Join-Path $tmpRoot "prev-stage"
     $backupZip = Join-Path $tmpRoot "prev.zip"
 
-    if (Test-Path $Stage) {
-        Move-Item -Path $Stage -Destination $backupStage
-    }
     try {
-        Move-Item -Path $tmpStage -Destination $Stage
+        if (Test-Path $Stage) {
+            Move-Item -Path $Stage -Destination $backupStage
+        }
         if (Test-Path $ZipPath) {
             Move-Item -Path $ZipPath -Destination $backupZip
         }
-        try {
-            Move-Item -Path $tmpZip -Destination $ZipPath
-        } catch {
-            if (Test-Path $backupZip) {
-                Move-Item -Path $backupZip -Destination $ZipPath -Force
-            }
-            throw
-        }
+        Move-Item -Path $tmpStage -Destination $Stage
+        Move-Item -Path $tmpZip -Destination $ZipPath
     } catch {
-        if (Test-Path $Stage) {
-            Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
-        }
+        $restoreOk = $true
         if (Test-Path $backupStage) {
-            Move-Item -Path $backupStage -Destination $Stage -Force
+            try {
+                if (Test-Path $Stage) {
+                    Remove-Item -Recurse -Force $Stage
+                }
+                Move-Item -Path $backupStage -Destination $Stage
+            } catch {
+                $restoreOk = $false
+            }
+        }
+        if (Test-Path $backupZip) {
+            try {
+                if (Test-Path $ZipPath) {
+                    Remove-Item -Force $ZipPath
+                }
+                Move-Item -Path $backupZip -Destination $ZipPath
+            } catch {
+                $restoreOk = $false
+            }
+        }
+        if (-not $restoreOk) {
+            $cleanupTemp = $false
+            Write-Warning "Bundle rollback failed; previous backup preserved at $tmpRoot"
         }
         throw
     }
@@ -82,7 +104,10 @@ try {
 } finally {
     $env:PATH = $prevPath
     Set-Location $prevLocation
-    if (Test-Path $tmpRoot) {
+    if ($cleanupTemp -and (Test-Path $tmpRoot)) {
         Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $lockStream) {
+        $lockStream.Dispose()
     }
 }

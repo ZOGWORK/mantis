@@ -23,11 +23,13 @@ foreach ($var in @("PATH", "MANTIS_SNAPSHOT", "MANTIS_STATE", "MANTIS_SIZE", "MA
     $savedEnv[$var] = [Environment]::GetEnvironmentVariable($var, "Process")
 }
 
+New-Item -ItemType Directory -Force -Path $resolvedOutDir | Out-Null
+$OutFile = Join-Path $resolvedOutDir $Name
+$tmpOut = Join-Path $resolvedOutDir (".tmp-" + [guid]::NewGuid().ToString("N") + "-" + (Split-Path -Leaf $Name))
+$proc = $null
+
 try {
     Set-Location $RepoRoot
-    New-Item -ItemType Directory -Force -Path $resolvedOutDir | Out-Null
-    $OutFile = Join-Path $resolvedOutDir $Name
-
     . (Join-Path $PSScriptRoot "env.ps1")
 
     cargo build --release -p mantis-app
@@ -44,7 +46,7 @@ try {
         throw "mantis.exe not found at $Exe"
     }
 
-    $env:MANTIS_SNAPSHOT = $OutFile
+    $env:MANTIS_SNAPSHOT = $tmpOut
     $env:MANTIS_STATE = $State
     $env:MANTIS_SIZE = $Size
     if ($Do) {
@@ -53,28 +55,44 @@ try {
         Remove-Item Env:MANTIS_DO -ErrorAction SilentlyContinue
     }
 
-    Remove-Item -Force $OutFile -ErrorAction SilentlyContinue
     $proc = Start-Process -FilePath $Exe -NoNewWindow -PassThru
     $null = $proc.Handle
     $timeoutMs = [Math]::Max(1, $TimeoutSeconds) * 1000
     if (-not $proc.WaitForExit($timeoutMs)) {
+        $killNote = ""
         try {
-            $proc.Kill()
+            if (-not $proc.HasExited) {
+                $proc.Kill()
+                $proc.WaitForExit()
+            }
         } catch {
+            $killNote = " (and failed to terminate process $($proc.Id): $($_.Exception.Message))"
         }
-        throw "mantis.exe timed out after $TimeoutSeconds seconds while capturing $OutFile"
+        throw "mantis.exe timed out after $TimeoutSeconds seconds while capturing $OutFile$killNote"
     }
     $proc.WaitForExit()
     if ($proc.ExitCode -ne 0) {
         throw "mantis.exe exited with code $($proc.ExitCode)"
     }
-    if (-not (Test-Path $OutFile)) {
-        throw "Snapshot was not created at $OutFile"
+    if (-not (Test-Path $tmpOut)) {
+        throw "Snapshot was not created at $tmpOut"
     }
+
+    Move-Item -Force -Path $tmpOut -Destination $OutFile
 
     Write-Host "Captured: $OutFile"
     Write-Host "Attach to PR with: gh pr create --attach '$OutFile#Mantis Windows ($State)'"
 } finally {
+    if ($null -ne $proc -and -not $proc.HasExited) {
+        try {
+            $proc.Kill()
+            $proc.WaitForExit()
+        } catch {
+        }
+    }
+    if (Test-Path $tmpOut) {
+        Remove-Item -Force $tmpOut -ErrorAction SilentlyContinue
+    }
     foreach ($entry in $savedEnv.GetEnumerator()) {
         if ($null -eq $entry.Value) {
             Remove-Item "Env:$($entry.Key)" -ErrorAction SilentlyContinue
