@@ -15,34 +15,48 @@ Set-Location $RepoRoot
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutFile = Join-Path $OutDir $Name
 
-# Ensure cargo and CMake are on PATH
-$env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;" + $env:PATH
-
-cargo build --release -p mantis-app
-if ($LASTEXITCODE -ne 0) {
-    throw "cargo build failed with exit code $LASTEXITCODE"
-}
-$Exe = Join-Path $RepoRoot "target\release\mantis.exe"
-if (-not (Test-Path $Exe)) {
-    throw "mantis.exe not found at $Exe"
+$savedEnv = @{}
+foreach ($var in @("PATH", "MANTIS_SNAPSHOT", "MANTIS_STATE", "MANTIS_SIZE", "MANTIS_DO")) {
+    $savedEnv[$var] = [Environment]::GetEnvironmentVariable($var, "Process")
 }
 
-$env:MANTIS_SNAPSHOT = $OutFile
-$env:MANTIS_STATE = $State
-$env:MANTIS_SIZE = $Size
-if ($Do) {
-    $env:MANTIS_DO = $Do
-} else {
-    Remove-Item Env:MANTIS_DO -ErrorAction SilentlyContinue
-}
+try {
+    . (Join-Path $PSScriptRoot "env.ps1")
 
-Remove-Item -Force $OutFile -ErrorAction SilentlyContinue
-& $Exe
-if ($LASTEXITCODE -ne 0) {
-    throw "mantis.exe exited with code $LASTEXITCODE"
-}
-if (-not (Test-Path $OutFile)) {
-    throw "Snapshot was not created at $OutFile"
+    cargo build --release -p mantis-app
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed with exit code $LASTEXITCODE"
+    }
+    $Exe = Join-Path $RepoRoot "target\release\mantis.exe"
+    if (-not (Test-Path $Exe)) {
+        throw "mantis.exe not found at $Exe"
+    }
+
+    $env:MANTIS_SNAPSHOT = $OutFile
+    $env:MANTIS_STATE = $State
+    $env:MANTIS_SIZE = $Size
+    if ($Do) {
+        $env:MANTIS_DO = $Do
+    } else {
+        Remove-Item Env:MANTIS_DO -ErrorAction SilentlyContinue
+    }
+
+    Remove-Item -Force $OutFile -ErrorAction SilentlyContinue
+    & $Exe
+    if ($LASTEXITCODE -ne 0) {
+        throw "mantis.exe exited with code $LASTEXITCODE"
+    }
+    if (-not (Test-Path $OutFile)) {
+        throw "Snapshot was not created at $OutFile"
+    }
+} finally {
+    foreach ($entry in $savedEnv.GetEnumerator()) {
+        if ($null -eq $entry.Value) {
+            Remove-Item "Env:$($entry.Key)" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item "Env:$($entry.Key)" $entry.Value
+        }
+    }
 }
 
 Write-Host "Captured: $OutFile"

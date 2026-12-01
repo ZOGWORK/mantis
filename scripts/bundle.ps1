@@ -8,11 +8,16 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
-$env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;" + $env:PATH
+$prevPath = $env:PATH
+try {
+    . (Join-Path $PSScriptRoot "env.ps1")
 
-cargo build --release -p mantis-app -p mantis-cli -p mantis-store
-if ($LASTEXITCODE -ne 0) {
-    throw "cargo build failed with exit code $LASTEXITCODE"
+    cargo build --release -p mantis-app -p mantis-cli -p mantis-store
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    $env:PATH = $prevPath
 }
 
 $Stage = Join-Path $OutDir "Mantis-windows-x64"
