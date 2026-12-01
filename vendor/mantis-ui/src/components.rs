@@ -2497,10 +2497,11 @@ impl RenderOnce for MenuItem {
             .text_color(fg)
             .cursor_pointer()
             .hover(|s| s.bg(t.accent));
+        if self.checked {
+            d = d.child(Icon::new("check").size(px(13.)).color(fg));
+        }
         if let Some(icon) = self.icon {
             d = d.child(Icon::new(icon).size(px(13.)).color(fg));
-        } else if self.checked {
-            d = d.child(Icon::new("check").size(px(13.)).color(fg));
         }
         d = d.child(div().flex_1().child(self.label));
         if let Some(sc) = self.shortcut {

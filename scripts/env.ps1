@@ -15,12 +15,16 @@ if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
         }
     }
     if (-not $cmakeDir) {
-        $candidates = @(
-            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
-            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
-            "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
-            "${env:ProgramFiles}\CMake\bin"
-        )
+        $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
+        $candidates = @()
+        foreach ($root in $roots) {
+            foreach ($ver in @("18", "2022")) {
+                foreach ($ed in @("BuildTools", "Community", "Professional", "Enterprise")) {
+                    $candidates += (Join-Path $root "Microsoft Visual Studio\$ver\$ed\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin")
+                }
+            }
+            $candidates += (Join-Path $root "CMake\bin")
+        }
         $cmakeDir = $candidates | Where-Object { Test-Path (Join-Path $_ "cmake.exe") } | Select-Object -First 1
     }
     if ($cmakeDir) {

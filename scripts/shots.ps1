@@ -27,7 +27,12 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
-    $Exe = Join-Path $RepoRoot "target\release\mantis.exe"
+    $metaJson = cargo metadata --no-deps --format-version 1
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo metadata failed with exit code $LASTEXITCODE"
+    }
+    $targetDir = ($metaJson | ConvertFrom-Json).target_directory
+    $Exe = Join-Path (Join-Path $targetDir "release") "mantis.exe"
     if (-not (Test-Path $Exe)) {
         throw "mantis.exe not found at $Exe"
     }
